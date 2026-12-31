@@ -710,12 +710,14 @@ internal static class Trees
 
     static void Sway(Tree tree, float dt, float t)
     {
-        float g = Wind.Gust(tree.Base, t);
-        float str = Wind.Strength * (1f + g * 1.6f);
+        // The wind where this tree stands: its own direction and strength, gusts included.
+        var wv = Wind.At(tree.Base, t);
+        float str = wv.magnitude;
+        var wd = str > 1e-4f ? wv / str : Wind.Dir;
         float ph = tree.SwayPhase;
         float flick = Mathf.Sin(t * (1.2f + (ph % 1f) * 0.4f) + ph) * 0.35f + Mathf.Sin(t * 2.9f + ph * 1.7f) * 0.15f;
         float lean = str * (tree.Style == Style.Palm ? 6f : 3f) * (0.75f + flick);
-        var axis = new Vector3(Wind.Dir.z, 0f, -Wind.Dir.x);
+        var axis = new Vector3(wd.z, 0f, -wd.x);
         float shake = 0f;
         if (tree.ShakeT < 2f)
         {

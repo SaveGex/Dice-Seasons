@@ -77,6 +77,14 @@ internal static class Commands
                     break;
                 }
                 case "shake": Trees.TestShake(_firAt, 1.2f); break;
+                case "wind":
+                {
+                    // wind: the wind the trees sway and the leaves fall in at the view (from Dice Weather's, if it is there).
+                    bool linked = WeatherLink.WindAt(View.Focus, out _, out _);
+                    var wv = Wind.At(View.Focus, Time.time);
+                    Plugin.L.LogInfo($"Seasons wind at the view {View.Focus}: ({wv.x:0.00}, {wv.z:0.00}) gust {Wind.Gust(View.Focus, Time.time):0.00}, from Dice Weather {linked}");
+                    break;
+                }
                 case "look":
                 {
                     // look snow [radius] | look X Z [radius]: fly the game's camera there.

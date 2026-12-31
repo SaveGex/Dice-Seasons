@@ -254,15 +254,19 @@ internal static class Wind
         Strength = 0.12f + 0.55f * Noise.Perlin(t * 0.025f, Seed + 13f) + Storm;
     }
 
-    // 0 in calm air, up to about 1.2 inside a gust. Gust fronts travel downwind.
-    public static float Gust(Vector3 p, float t)
+    // 0 in calm air, up to about 1.2 inside a gust. Gust fronts travel downwind. With Dice Weather, its wind.
+    public static float Gust(Vector3 p, float t) => WeatherLink.WindAt(p, out _, out float g) ? g : OwnGust(p, t);
+
+    static float OwnGust(Vector3 p, float t)
     {
         float along = p.x * Dir.x + p.z * Dir.z, across = p.z * Dir.x - p.x * Dir.z;
         float n = Noise.Perlin((along - t * 3.5f) * 0.07f + Seed, across * 0.045f + t * 0.04f);
         return Mathf.Max(0f, n - 0.52f) * 2.6f;
     }
 
-    public static Vector3 At(Vector3 p, float t) => Dir * (Strength * (1f + Gust(p, t) * 1.6f));
+    // The wind here (units a second). With Dice Weather, its wind over the map, storms included, so the trees, the leaves
+    // and its rain all go the same way.
+    public static Vector3 At(Vector3 p, float t) => WeatherLink.WindAt(p, out var w, out _) ? w : Dir * (Strength * (1f + OwnGust(p, t) * 1.6f));
 
     // Small eddies, -1..1 on each axis.
     public static Vector3 Eddy(Vector3 p, float t)
