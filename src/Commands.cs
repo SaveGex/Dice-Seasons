@@ -11,6 +11,7 @@ namespace Seasons;
 //   preview        the next season's looks (like F8)
 //   season N [T]   looks of season N (0 spring .. 3 winter) at its turn T (0..2); "season off" goes back to the real one
 //   islands        what each island is made of, into islands.txt
+//   litter keep|seasons  fallen leaves stay where they lie (to test the mouse), or follow the seasons again
 //   palms on|off   palms on every green island, to look at them without a desert civilization
 //   people         every animated or skinned thing in the scene, into people.txt
 //   dump           scene dump (like F7)
@@ -48,9 +49,11 @@ internal static class Commands
                 case "emission": Probe.Emission(); break;
                 case "particles": Fall.Particles = arg != "off"; if (!Fall.Particles) Fall.KillAll(); break;
                 case "fps":
-                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, touched {Trees.Touches}, kicked {Trees.Kicked}");
+                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, touched {Trees.Touches}, kicked {Trees.Kicked}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}");
                     Driver.Frames = 0; Driver.Seconds = 0; Driver.Worst = 0;
                     break;
+                case "litter": Litter.Keep = arg == "keep"; Plugin.L.LogInfo("Fallen leaves " + (Litter.Keep ? "stay (test)" : "follow the seasons")); break;
+                case "vikings": Probe.Showcase(arg != "off"); break;
                 case "palms": Trees.ForcePalms = arg == "on"; Trees.Clear(); break;
                 case "dump": Dump.Write(); break;
                 case "islands": Probe.Islands(); break;

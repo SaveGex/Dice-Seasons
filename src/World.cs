@@ -7,36 +7,69 @@ using Object = UnityEngine.Object;
 
 namespace Seasons;
 
-// Where the camera looks, which island is under a point and how high its ground is there.
+// Where the camera looks, what it can see, which island is under a point and how high its ground is there.
 internal static class View
 {
     public static Camera Cam;
     public static Vector3 Focus;
     public static float Wide = 60f, Height = 30f;
+    static readonly float[] Planes = new float[20];
+    static bool _planes;
 
     public static void Update()
     {
         if (Cam == null || !Cam.isActiveAndEnabled) Cam = Camera.main ?? Object.FindObjectOfType<Camera>();
-        if (Cam == null) return;
+        if (Cam == null) { _planes = false; return; }
         var t = Cam.transform;
-        var f = t.forward;
-        var p = t.position;
+        Vector3 f = t.forward, p = t.position;
         Focus = f.y < -0.05f ? p + f * (p.y / -f.y) : p + f * 80f;
         Focus.y = 0;
         Height = Mathf.Clamp(p.y, 5f, 400f);
         Wide = Mathf.Clamp(Height * 1.8f, 20f, 500f);
+        try
+        {
+            var m = Cam.projectionMatrix * Cam.worldToCameraMatrix;
+            Plane(0, m.m30 + m.m00, m.m31 + m.m01, m.m32 + m.m02, m.m33 + m.m03);
+            Plane(1, m.m30 - m.m00, m.m31 - m.m01, m.m32 - m.m02, m.m33 - m.m03);
+            Plane(2, m.m30 + m.m10, m.m31 + m.m11, m.m32 + m.m12, m.m33 + m.m13);
+            Plane(3, m.m30 - m.m10, m.m31 - m.m11, m.m32 - m.m12, m.m33 - m.m13);
+            Plane(4, m.m30 + m.m20, m.m31 + m.m21, m.m32 + m.m22, m.m33 + m.m23);
+            _planes = true;
+        }
+        catch (System.Exception) { _planes = false; }
+    }
+
+    static void Plane(int i, float a, float b, float c, float d)
+    {
+        float l = Mathf.Sqrt(a * a + b * b + c * c);
+        if (l < 1e-6f) l = 1f;
+        Planes[i * 4] = a / l; Planes[i * 4 + 1] = b / l; Planes[i * 4 + 2] = c / l; Planes[i * 4 + 3] = d / l;
     }
 
     public static bool Near(Vector3 p, float extra = 0f) =>
         Mathf.Abs(p.x - Focus.x) < Wide * 0.6f + extra && Mathf.Abs(p.z - Focus.z) < Wide * 0.6f + extra;
+
+    // On screen (a ball of this radius touches the camera's view).
+    public static bool Visible(Vector3 p, float radius = 1f)
+    {
+        if (!_planes) return Near(p, radius);
+        for (int i = 0; i < 5; i++)
+        {
+            int k = i * 4;
+            if (Planes[k] * p.x + Planes[k + 1] * p.y + Planes[k + 2] * p.z + Planes[k + 3] < -radius) return false;
+        }
+        return true;
+    }
 }
 
 internal static class Ground
 {
     public const float WaterLevel = -0.06f;
-    struct Entry { public IslandGrid Grid; public Vector3 Origin; public int2 Size; public bool Snow; }
+    const int Res = 4; // height samples per tile side
+    sealed class Entry { public IslandGrid Grid; public Vector3 Origin; public int Sx, Sy; public bool Snow; public float[] H; }
     static readonly List<Entry> Grids = new();
     static Material _paper;
+    static float _nextForget;
 
     public static IEnumerable<IslandGrid> All { get { foreach (var e in Grids) if (e.Grid != null) yield return e.Grid; } }
 
@@ -48,19 +81,32 @@ internal static class Ground
             if (g == null || !g.gameObject.scene.IsValid()) continue;
             bool snow = false;
             try { snow = g.island?.Skins?.Biome == DiceKingdoms.Interface.Biome.SNOW; } catch (System.Exception) { }
-            Grids.Add(new Entry { Grid = g, Origin = g.transform.position, Size = g.size, Snow = snow });
+            var size = g.size;
+            var e = new Entry { Grid = g, Origin = g.transform.position, Sx = size.x, Sy = size.y, Snow = snow, H = new float[size.x * size.y * Res * Res] };
+            System.Array.Fill(e.H, float.NaN);
+            Grids.Add(e);
         }
     }
 
-    public static IslandGrid At(Vector3 p)
+    // Heights are remembered; the ground can change (the game builds and floods), so they are asked for again now and then.
+    public static void Tick()
+    {
+        if (Time.unscaledTime < _nextForget) return;
+        _nextForget = Time.unscaledTime + 12f;
+        foreach (var e in Grids) System.Array.Fill(e.H, float.NaN);
+    }
+
+    static Entry EntryAt(Vector3 p)
     {
         foreach (var e in Grids)
         {
             float x = p.x - e.Origin.x, z = p.z - e.Origin.z;
-            if (x >= 0 && z >= 0 && x < e.Size.x && z < e.Size.y && e.Grid != null) return e.Grid;
+            if (x >= 0 && z >= 0 && x < e.Sx && z < e.Sy) return e;
         }
         return null;
     }
+
+    public static IslandGrid At(Vector3 p) => EntryAt(p)?.Grid;
 
     public static bool IsSnow(IslandGrid g)
     {
@@ -68,18 +114,59 @@ internal static class Ground
         return false;
     }
 
+    // Raw ground height under a point, below -0.3 over the sea; NaN outside every island.
+    static float Raw(Vector3 p, out Entry e)
+    {
+        e = EntryAt(p);
+        if (e == null) return float.NaN;
+        int ix = (int)((p.x - e.Origin.x) * Res), iz = (int)((p.z - e.Origin.z) * Res);
+        int k = iz * e.Sx * Res + ix;
+        if ((uint)k >= (uint)e.H.Length) return float.NaN;
+        float h = e.H[k];
+        if (float.IsNaN(h))
+        {
+            try { h = e.Grid.Height(new float2((ix + 0.5f) / Res, (iz + 0.5f) / Res)); } catch (System.Exception) { h = -9f; }
+            e.H[k] = h;
+        }
+        return h;
+    }
+
     // Ground height under a point; false over the sea (y is then the water level).
     public static bool Height(Vector3 p, out float y, out IslandGrid grid)
     {
-        grid = At(p);
+        float h = Raw(p, out var e);
+        grid = e?.Grid;
         y = WaterLevel;
-        if (grid == null) return false;
-        var o = grid.transform.position;
-        float h;
-        try { h = grid.Height(new float2(p.x - o.x, p.z - o.z)); } catch (System.Exception) { return false; }
-        if (h < -0.3f) return false;
-        y = o.y + h;
+        if (float.IsNaN(h) || h < -0.3f) return false;
+        y = e.Origin.y + h;
         return true;
+    }
+
+    // Flat ground with room around the point: not the edge of a cliff or of a hill, where a leaf would hang in the air.
+    public static bool Solid(Vector3 p, out float y)
+    {
+        if (!Height(p, out y, out _)) return false;
+        const float m = 0.16f;
+        for (int i = 0; i < 4; i++)
+        {
+            var q = new Vector3(p.x + (i == 0 ? m : i == 1 ? -m : 0f), 0f, p.z + (i == 2 ? m : i == 3 ? -m : 0f));
+            if (!Height(q, out float h, out _) || Mathf.Abs(h - y) > 0.05f) return false;
+        }
+        return true;
+    }
+
+    // The lowest ground next to a point: where a leaf ends up that slid off an edge.
+    public static float Below(Vector3 p, out bool land)
+    {
+        const float m = 0.22f;
+        land = Height(p, out float low, out _);
+        for (int i = 0; i < 4; i++)
+        {
+            var q = new Vector3(p.x + (i == 0 ? m : i == 1 ? -m : 0f), 0f, p.z + (i == 2 ? m : i == 3 ? -m : 0f));
+            bool l = Height(q, out float h, out _);
+            if (h < low) { low = h; land = l; }
+        }
+        return low;
     }
 
     // The islands' own paper material with the untouched palette: falling leaves, litter and the new trees use it, so
@@ -108,7 +195,9 @@ internal static class Ground
 // Palette cells (x from the left, y from the bottom of the game's 8x8 palette).
 internal static class Cells
 {
-    public static Vector2 Uv(byte cell) => new(((cell & 7) + 0.5f) / 8f, ((cell >> 3) + 0.5f) / 8f);
+    static readonly Vector2[] Table = Make();
+    static Vector2[] Make() { var t = new Vector2[64]; for (int c = 0; c < 64; c++) t[c] = new(((c & 7) + 0.5f) / 8f, ((c >> 3) + 0.5f) / 8f); return t; }
+    public static Vector2 Uv(byte cell) => Table[cell & 63];
     static byte C(int x, int y) => (byte)(x | (y << 3));
     public static readonly byte Trunk = C(0, 2), Snow = C(2, 2), White = C(5, 2), Rain = C(2, 1);
     public static readonly byte SpringLight = C(1, 2), SpringDark = C(1, 1), SummerLight = C(4, 0), SummerDark = C(6, 1);

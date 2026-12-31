@@ -4,6 +4,8 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
+using UV2 = UnityEngine.Vector2;
+using UV3 = UnityEngine.Vector3;
 
 namespace Seasons;
 
@@ -20,7 +22,7 @@ internal static class Fall
         public Vector3 Pos, Vel, Spin;
         public Quaternion Rot;
         public Vector2 Swing;
-        public float Phase, Freq, Size, Sink, Age, Life, GroundY;
+        public float Phase, Freq, Size, Sink, Age, Life, GroundY, Shrink;
         public int Tile;
         public bool OnLand, Floating;
         public byte Cell;
@@ -33,10 +35,11 @@ internal static class Fall
     static Mesh _mesh;
     // Written here, then copied into the game's arrays in one block per frame.
     static readonly Vector3[] _v = new Vector3[Max * Per];
+    static readonly Vector3[] _n = new Vector3[Max * Per];
     static readonly Vector2[] _uv = new Vector2[Max * Per];
-    static Il2CppStructArray<Vector3> _gv;
-    static Il2CppStructArray<Vector2> _guv;
-    static bool _uvDirty, _broken;
+    static Il2CppStructArray<UV3> _gv, _gn;
+    static Il2CppStructArray<UV2> _guv;
+    static bool _uvDirty, _broken, _ready;
     static float _carry, _snowStart = -1f;
     static readonly Vector3 Away = new(0f, -9999f, 0f);
     public static int Alive { get; private set; }
@@ -48,7 +51,7 @@ internal static class Fall
     static bool Ready()
     {
         if (_broken) return false;
-        if (_go != null) return true;
+        if (_ready) return true;
         var paper = Ground.Paper();
         if (paper == null) return false;
         try
@@ -58,8 +61,9 @@ internal static class Fall
             _go.layer = Ground.Layer();
             _mesh = new Mesh { name = "dice-seasons-fall" };
             _mesh.MarkDynamic();
-            _gv = new Il2CppStructArray<Vector3>(Max * Per);
-            _guv = new Il2CppStructArray<Vector2>(Max * Per);
+            _gv = new Il2CppStructArray<UV3>(Max * Per);
+            _gn = new Il2CppStructArray<UV3>(Max * Per);
+            _guv = new Il2CppStructArray<UV2>(Max * Per);
             var tris = new int[Max * 12];
             for (int i = 0; i < Max; i++)
             {
@@ -69,10 +73,12 @@ internal static class Fall
                 tris[o + 6] = b + 4; tris[o + 7] = b + 5; tris[o + 8] = b + 6;
                 tris[o + 9] = b + 4; tris[o + 10] = b + 6; tris[o + 11] = b + 7;
             }
-            for (int i = 0; i < Max * Per; i++) _v[i] = Away;
+            for (int i = 0; i < Max * Per; i++) { _v[i] = Away; _n[i] = Vector3.up; }
             Copy(_v, _gv);
+            Copy(_n, _gn);
             Copy(_uv, _guv);
             _mesh.vertices = _gv;
+            _mesh.normals = _gn;
             _mesh.uv = _guv;
             _mesh.triangles = new Il2CppStructArray<int>(tris);
             _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 5000f);
@@ -83,6 +89,7 @@ internal static class Fall
             Free.Clear();
             for (int i = Max - 1; i >= 0; i--) { Ps[i].Kind = Bit.None; Free.Push(i); }
             Alive = 0;
+            _ready = true;
             return true;
         }
         catch (Exception e) { _broken = true; Plugin.Report("fall mesh", e); return false; }
@@ -92,7 +99,7 @@ internal static class Fall
     {
         if (_go != null) Object.Destroy(_go);
         if (_mesh != null) Object.Destroy(_mesh);
-        _go = null; _mesh = null; _gv = null; _guv = null;
+        _go = null; _mesh = null; _gv = null; _gn = null; _guv = null; _ready = false;
         Free.Clear();
         Alive = 0;
         _snowStart = -1f;
@@ -100,7 +107,7 @@ internal static class Fall
 
     public static void KillAll()
     {
-        if (_go == null) return;
+        if (!_ready) return;
         for (int i = 0; i < Max; i++) if (Ps[i].Kind != Bit.None) Kill(i);
     }
 
@@ -112,10 +119,10 @@ internal static class Fall
         p = new P
         {
             Kind = kind, Pos = pos, Vel = vel, Cell = cell, Size = size,
-            Rot = UnityEngine.Random.rotationUniform,
+            Rot = Rand.Rotation(R),
             Spin = new Vector3(Range(-260f, 260f), Range(-200f, 200f), Range(-260f, 260f)),
             Phase = Range(0f, 6.28f), Freq = Range(0.6f, 1.6f),
-            Swing = UnityEngine.Random.insideUnitCircle.normalized,
+            Swing = Rand.OnCircle(R),
             Sink = kind == Bit.Flake ? Range(0.45f, 0.8f) : kind == Bit.Petal ? Range(0.22f, 0.38f) : Range(0.32f, 0.55f),
             Tile = int.MinValue,
         };
@@ -142,9 +149,9 @@ internal static class Fall
     // Every frame from the driver.
     public static void Frame(float dt, float t, SeasonKind season, SeasonLook look)
     {
-        if (_go == null && !Particles) return;
+        if (!_ready && !Particles) return;
         if (Particles) Weather(dt, t, season, look);
-        if (_go == null) return;
+        if (!_ready) return;
         try { Step(dt, t); }
         catch (Exception e) { Plugin.Report("fall step", e); }
     }
@@ -189,11 +196,14 @@ internal static class Fall
             p.Age += dt;
             if (p.Floating)
             {
+                // A leaf on the sea floats for a moment, soaks through and sinks out of sight.
                 p.Vel = Vector3.Lerp(p.Vel, Wind.At(p.Pos, t) * 0.12f, dt);
                 p.Pos += p.Vel * dt;
-                p.Pos.y = Ground.WaterLevel + 0.01f;
+                float sunk = Mathf.Max(0f, p.Age - p.Life);
+                p.Pos.y = Ground.WaterLevel + 0.01f - sunk * 0.1f;
+                p.Shrink = 1f - sunk / 1.2f;
                 p.Rot = Quaternion.AngleAxis(p.Spin.y * 0.08f * dt, Vector3.up) * p.Rot;
-                if (p.Age > p.Life) { Kill(i); continue; }
+                if (p.Shrink <= 0f) { Kill(i); continue; }
             }
             else
             {
@@ -215,41 +225,67 @@ internal static class Fall
                 }
                 p.Vel = Vector3.Lerp(p.Vel, target, blend);
                 p.Pos += p.Vel * dt;
-                p.Rot = p.Rot * Quaternion.Euler(p.Spin * dt);
+                p.Rot = (p.Rot * Quaternion.Euler(p.Spin * dt)).normalized;
 
-                int tile = Mathf.FloorToInt(p.Pos.x * 2f) * 73856093 ^ Mathf.FloorToInt(p.Pos.z * 2f) * 19349663;
-                if (tile != p.Tile) { p.Tile = tile; p.OnLand = Ground.Height(p.Pos, out p.GroundY, out _); }
+                int tile = Mathf.FloorToInt(p.Pos.x * 4f) * 73856093 ^ Mathf.FloorToInt(p.Pos.z * 4f) * 19349663;
+                if (tile != p.Tile)
+                {
+                    p.Tile = tile;
+                    p.OnLand = Ground.Height(p.Pos, out p.GroundY, out _);
+                    // Drifted into the side of a hill or a cliff: gone.
+                    if (p.Pos.y < p.GroundY - 0.08f) { Kill(i); continue; }
+                }
                 if (p.Pos.y <= p.GroundY + 0.01f)
                 {
                     if (p.Kind == Bit.Flake) { Kill(i); continue; }
                     if (p.OnLand)
                     {
-                        Litter.Add(new Vector3(p.Pos.x, p.GroundY, p.Pos.z), p.Cell, p.Rot.eulerAngles.y, p.Size);
-                        Kill(i);
-                        continue;
+                        if (Ground.Solid(p.Pos, out float gy))
+                        {
+                            Litter.Add(new Vector3(p.Pos.x, gy, p.Pos.z), p.Cell, p.Rot.Yaw, p.Size);
+                            Kill(i);
+                            continue;
+                        }
+                        // On the very edge: it slides off and falls on below.
+                        p.GroundY = Ground.Below(p.Pos, out p.OnLand);
+                        p.Vel += new Vector3(p.Vel.x, 0f, p.Vel.z).normalized * 0.2f;
                     }
-                    p.Floating = true; p.Age = 0f; p.Life = Range(6f, 14f);
-                    p.Vel *= 0.2f;
+                    else
+                    {
+                        p.Floating = true; p.Age = 0f; p.Life = Range(0.6f, 1.6f); p.Shrink = 1f;
+                        p.Vel *= 0.2f;
+                    }
                 }
                 if (p.Age > 90f || !View.Near(p.Pos, 25f)) { Kill(i); continue; }
             }
             Write(i, ref p);
         }
         Copy(_v, _gv);
+        Copy(_n, _gn);
         _mesh.vertices = _gv;
+        _mesh.normals = _gn;
         if (_uvDirty) { Copy(_uv, _guv); _mesh.uv = _guv; _uvDirty = false; }
-        if ((++_frame & 1) == 0) _mesh.RecalculateNormals();
     }
 
-    static int _frame;
-
-    static unsafe void Copy(Vector3[] from, Il2CppStructArray<Vector3> to)
+    internal static unsafe void Copy(Vector3[] from, Il2CppStructArray<UV3> to)
     {
         long bytes = (long)from.Length * sizeof(Vector3);
         fixed (Vector3* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), bytes, bytes);
     }
 
-    static unsafe void Copy(Vector2[] from, Il2CppStructArray<Vector2> to)
+    internal static unsafe void Copy(Vector3[] from, int count, Il2CppStructArray<UV3> to)
+    {
+        long bytes = (long)Math.Min(count, Math.Min(from.Length, to.Length)) * sizeof(Vector3);
+        fixed (Vector3* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), bytes, bytes);
+    }
+
+    internal static unsafe void Copy(Vector2[] from, int count, Il2CppStructArray<UV2> to)
+    {
+        long bytes = (long)Math.Min(count, Math.Min(from.Length, to.Length)) * sizeof(Vector2);
+        fixed (Vector2* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), bytes, bytes);
+    }
+
+    internal static unsafe void Copy(Vector2[] from, Il2CppStructArray<UV2> to)
     {
         long bytes = (long)from.Length * sizeof(Vector2);
         fixed (Vector2* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), bytes, bytes);
@@ -259,23 +295,28 @@ internal static class Fall
     {
         int b = i * Per;
         float size = p.Size;
-        if (p.Floating && p.Life - p.Age < 1f) size *= Mathf.Max(0f, p.Life - p.Age);
-        Vector3 c0, c1, c2, c3;
+        if (p.Floating) size *= Mathf.Clamp01(p.Shrink);
+        var rot = p.Rot;
         if (p.Kind == Bit.Flake)
         {
-            var a = p.Rot * new Vector3(size, 0f, 0f);
-            var u = p.Rot * new Vector3(0f, size, 0f);
-            var f = p.Rot * new Vector3(0f, 0f, size);
+            var a = rot * new Vector3(size, 0f, 0f);
+            var u = rot * new Vector3(0f, size, 0f);
+            var f = rot * new Vector3(0f, 0f, size);
             _v[b] = p.Pos - a; _v[b + 1] = p.Pos + u; _v[b + 2] = p.Pos + a; _v[b + 3] = p.Pos - u;
             _v[b + 4] = p.Pos - f; _v[b + 5] = p.Pos + u; _v[b + 6] = p.Pos + f; _v[b + 7] = p.Pos - u;
+            for (int k = 0; k < Per; k++) _n[b + k] = Vector3.up;
             return;
         }
         float width = p.Kind == Bit.Petal ? size * 0.85f : size * 0.55f;
-        c0 = p.Pos + p.Rot * new Vector3(0f, 0f, size);
-        c1 = p.Pos + p.Rot * new Vector3(width, width * 0.25f, 0f);
-        c2 = p.Pos + p.Rot * new Vector3(0f, 0f, -size);
-        c3 = p.Pos + p.Rot * new Vector3(-width, width * 0.25f, 0f);
+        var c0 = p.Pos + rot * new Vector3(0f, 0f, size);
+        var c1 = p.Pos + rot * new Vector3(width, width * 0.25f, 0f);
+        var c2 = p.Pos + rot * new Vector3(0f, 0f, -size);
+        var c3 = p.Pos + rot * new Vector3(-width, width * 0.25f, 0f);
         _v[b] = c0; _v[b + 1] = c1; _v[b + 2] = c2; _v[b + 3] = c3;
         _v[b + 4] = c0; _v[b + 5] = c3; _v[b + 6] = c2; _v[b + 7] = c1;
+        var n = rot * Vector3.up;
+        var back = -n;
+        _n[b] = n; _n[b + 1] = n; _n[b + 2] = n; _n[b + 3] = n;
+        _n[b + 4] = back; _n[b + 5] = back; _n[b + 6] = back; _n[b + 7] = back;
     }
 }

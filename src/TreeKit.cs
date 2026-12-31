@@ -11,14 +11,16 @@ internal sealed class MeshKit
     public readonly List<float> Up = new();     // normal.y of the face, for light/dark cells and snow
     public readonly List<int> Part = new();     // which crown part or ring a vertex belongs to
     public readonly List<byte> Cell = new();
+    public readonly List<Vector3> N = new();    // face normal of each vertex (flat shading)
 
     public void Tri(Vector3 a, Vector3 b, Vector3 c, Vector3 outward, int part, byte cell)
     {
         var n = Vector3.Cross(b - a, c - a);
         if (Vector3.Dot(n, outward) < 0) { (b, c) = (c, b); n = -n; }
-        float up = n.sqrMagnitude > 1e-12f ? n.normalized.y : 0f;
+        var unit = n.sqrMagnitude > 1e-12f ? n.normalized : Vector3.up;
+        float up = unit.y;
         V.Add(a); V.Add(b); V.Add(c);
-        for (int i = 0; i < 3; i++) { Up.Add(up); Part.Add(part); Cell.Add(cell); }
+        for (int i = 0; i < 3; i++) { Up.Add(up); Part.Add(part); Cell.Add(cell); N.Add(unit); }
     }
 
     // Both sides of a thin surface (palm fronds).

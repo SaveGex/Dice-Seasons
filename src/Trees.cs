@@ -6,6 +6,8 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
+using UV2 = UnityEngine.Vector2;
+using UV3 = UnityEngine.Vector3;
 
 namespace Seasons;
 
@@ -19,22 +21,30 @@ internal sealed class Tree
     public Transform Game;
     public readonly List<Renderer> Hidden = new();
     public GameObject Root;
-    public Transform Crown;
+    public Transform RootT, Crown;
     public Mesh TrunkMesh, CrownMesh;
     public Vector3 Base, Pivot;
     public Quaternion Yaw;
     public float Scale;
     public System.Random Rng;
 
-    public Vector3[] TV; public float[] TUp; public byte[] TCell;
-    public Vector3[] CV; public float[] CUp; public int[] CPart; public byte[] CRole;
+    public Vector3[] TV, TN; public float[] TUp; public byte[] TCell;
+    public Vector3[] CV, CN; public float[] CUp; public int[] CPart; public byte[] CRole;
+    Il2CppStructArray<UV3> _cv;
+    Il2CppStructArray<UV2> _cuv;
+    public bool Active = true, Moving, ShapeDirty, ColourDirty;
+    // Shared scratch space for building meshes.
+    static Vector3[] _sv = new Vector3[2048];
+    static Vector2[] _suv = new Vector2[2048];
 
     public Vector3[] PartCentre; public float[] PartRadius, PartScale, PartTarget, PartTurnAt, PartFallAt;
-    public byte[] PartLight, PartDark; public int[] PartFamily;
+    public byte[] PartLight, PartDark, NextLight, NextDark; public int[] PartFamily;
+    public bool Pending, NextWinter;
     public bool Blossom; public float Early, SwayPhase, StartAt, Flurry;
     public float ShakeT = 99f, ShakeAmp, NextTouch;
     public Vector3 ShakeAxis = Vector3.right;
-    public bool CrownDirty, TrunkDirty, Winter;
+    public bool TrunkDirty, Winter;
+    public bool CrownDirty => ShapeDirty || ColourDirty;
     public int SeededTurn = -1;
 
     float Rnd => (float)Rng.NextDouble();
@@ -63,7 +73,7 @@ internal sealed class Tree
         int tries = 0, p;
         do p = Rng.Next(PartScale.Length); while (PartScale[p] < 0.05f && ++tries < 8);
         cell = Rnd < 0.6f ? PartLight[p] : PartDark[p];
-        var dir = UnityEngine.Random.onUnitSphere;
+        var dir = Rand.OnSphere(Rng);
         return World(Pivot + PartCentre[p] + dir * PartRadius[p] * Mathf.Max(PartScale[p], 0.3f) * 0.9f);
     }
 
@@ -75,11 +85,15 @@ internal sealed class Tree
     }
 
     // Colours and sizes of the crown parts for a season and the turn in it (0..2).
-    public void Targets(SeasonKind s, int ti, bool animate, float now)
+    public void Targets(SeasonKind s, int ti, bool animate, float now, float spread)
     {
-        bool winter = s == SeasonKind.Winter;
-        if (winter != Winter) { Winter = winter; TrunkDirty = true; }
-        if (Style == Style.Palm) { CrownDirty = true; return; }
+        NextWinter = s == SeasonKind.Winter;
+        StartAt = now + (animate ? Rnd * spread : 0f);
+        if (animate) { Pending = true; Moving = true; }
+        else { Pending = false; if (NextWinter != Winter) { Winter = NextWinter; TrunkDirty = true; } }
+        if (Style == Style.Palm) { if (!animate) ColourDirty = true; return; }
+        NextLight ??= new byte[PartScale.Length];
+        NextDark ??= new byte[PartScale.Length];
         for (int p = 0; p < PartScale.Length; p++)
         {
             float target;
@@ -110,12 +124,42 @@ internal sealed class Tree
                     light = Cells.BrownLight; dark = Cells.BrownDark;
                     break;
             }
-            if (PartLight[p] != light || PartDark[p] != dark) CrownDirty = true;
-            PartLight[p] = light; PartDark[p] = dark;
+            NextLight[p] = light; NextDark[p] = dark;
             PartTarget[p] = target;
-            if (!animate && PartScale[p] != target) { PartScale[p] = target; CrownDirty = true; }
+            if (!animate)
+            {
+                if (PartLight[p] != light || PartDark[p] != dark) ColourDirty = true;
+                PartLight[p] = light; PartDark[p] = dark;
+                if (PartScale[p] != target) { PartScale[p] = target; ShapeDirty = true; }
+            }
         }
-        StartAt = now + (animate ? Rnd * 3f : 0f);
+    }
+
+    // The tree's turn has come: new colours on the parts that stay; parts on their way out keep their old colour until
+    // they are gone, so the leaves come down in the colours they had.
+    bool Recolour(bool all)
+    {
+        if (NextWinter != Winter) { Winter = NextWinter; TrunkDirty = true; }
+        if (Style == Style.Palm) { ColourDirty = true; return true; }
+        bool done = true;
+        for (int p = 0; p < PartScale.Length; p++)
+        {
+            if (PartLight[p] == NextLight[p] && PartDark[p] == NextDark[p]) continue;
+            if (!all && PartTarget[p] < 0.001f && PartScale[p] >= 0.03f) { done = false; continue; }
+            PartLight[p] = NextLight[p]; PartDark[p] = NextDark[p];
+            ColourDirty = true;
+        }
+        return done;
+    }
+
+    // Straight to the season's shape, with no leaves let go: for trees nobody is looking at.
+    public void Snap()
+    {
+        Moving = false;
+        if (Pending) { Recolour(true); Pending = false; }
+        if (PartScale == null) return;
+        for (int p = 0; p < PartScale.Length; p++)
+            if (PartScale[p] != PartTarget[p]) { PartScale[p] = PartTarget[p]; ShapeDirty = true; }
     }
 
     static void Family(int f, out byte light, out byte dark)
@@ -132,26 +176,32 @@ internal sealed class Tree
     // Moves the parts towards their sizes; parts that shrink shed their leaves.
     public void Grow(float dt, float now, bool shed)
     {
-        if (Style == Style.Palm || now < StartAt) return;
+        if (now < StartAt) return;
+        if (Pending) Pending = !Recolour(false);
+        if (Style == Style.Palm) { Moving = false; Pending = false; return; }
+        bool moving = false;
         for (int p = 0; p < PartScale.Length; p++)
         {
             float d = PartTarget[p] - PartScale[p];
-            if (Mathf.Abs(d) < 0.001f) continue;
+            if (Mathf.Abs(d) < 0.001f) { if (d != 0f) { PartScale[p] = PartTarget[p]; ShapeDirty = true; } continue; }
+            moving = true;
             float step = Mathf.Sign(d) * Mathf.Min(Mathf.Abs(d), dt * (d < 0 ? 0.3f : 0.2f));
             PartScale[p] += step;
-            CrownDirty = true;
+            ShapeDirty = true;
             if (step < 0 && shed)
             {
-                Flurry += -step * 30f * (0.5f + PartRadius[p] * 2f);
+                Flurry += -step * 26f * (0.5f + PartRadius[p] * 2f);
                 while (Flurry >= 1f)
                 {
                     Flurry -= 1f;
-                    var dir = UnityEngine.Random.onUnitSphere;
+                    var dir = Rand.OnSphere(Rng);
                     var pos = World(Pivot + PartCentre[p] + dir * PartRadius[p] * 0.9f);
                     Fall.Leaf(pos, dir * 0.15f, Rnd < 0.6f ? PartLight[p] : PartDark[p]);
                 }
             }
         }
+        if (Pending) Pending = !Recolour(false);
+        Moving = moving || Pending;
     }
 
     public static byte PalmCell(byte role, float up, int v, SeasonKind s)
@@ -177,49 +227,81 @@ internal sealed class Tree
 
     public void BuildCrown(SeasonKind s)
     {
-        CrownDirty = false;
         int n = CV.Length;
-        var v = new Vector3[n];
-        var uv = new Vector2[n];
-        for (int i = 0; i < n; i++)
+        bool first = _cv == null;
+        if (first) { _cv = new Il2CppStructArray<UV3>(n); _cuv = new Il2CppStructArray<UV2>(n); ShapeDirty = ColourDirty = true; }
+        if (_sv.Length < n) { _sv = new Vector3[n]; _suv = new Vector2[n]; }
+        if (ShapeDirty)
         {
-            if (Style == Style.Palm)
-            {
-                v[i] = CV[i];
-                uv[i] = Cells.Uv(PalmCell(CRole[i], CUp[i], i, s));
-                continue;
-            }
-            int p = CPart[i];
-            float sc = PartScale[p];
-            v[i] = sc < 0.03f ? PartCentre[p] : PartCentre[p] + CV[i] * sc;
-            uv[i] = Cells.Uv(CUp[i] > 0.1f ? PartLight[p] : PartDark[p]);
+            var v = _sv;
+            if (Style == Style.Palm) Array.Copy(CV, v, n);
+            else
+                for (int i = 0; i < n; i++)
+                {
+                    int p = CPart[i];
+                    float sc = PartScale[p];
+                    v[i] = sc < 0.03f ? PartCentre[p] : PartCentre[p] + CV[i] * sc;
+                }
+            Fall.Copy(v, n, _cv);
+            CrownMesh.vertices = _cv;
         }
-        Upload(CrownMesh, v, uv);
+        if (ColourDirty)
+        {
+            var uv = _suv;
+            for (int i = 0; i < n; i++)
+                uv[i] = Style == Style.Palm ? Cells.Uv(PalmCell(CRole[i], CUp[i], i, s)) : Cells.Uv(CUp[i] > 0.1f ? PartLight[CPart[i]] : PartDark[CPart[i]]);
+            Fall.Copy(uv, n, _cuv);
+            CrownMesh.uv = _cuv;
+        }
+        if (first)
+        {
+            // Parts grow and shrink evenly around their centres, so the face normals never change.
+            var gn = new Il2CppStructArray<UV3>(n);
+            Fall.Copy(CN, n, gn);
+            CrownMesh.normals = gn;
+            CrownMesh.triangles = Sequence(n);
+            Vector3 lo = new(1e9f, 1e9f, 1e9f), hi = new(-1e9f, -1e9f, -1e9f);
+            for (int i = 0; i < n; i++)
+            {
+                var q = Style == Style.Palm ? CV[i] : PartCentre[CPart[i]] + CV[i];
+                lo = new(Mathf.Min(lo.x, q.x), Mathf.Min(lo.y, q.y), Mathf.Min(lo.z, q.z));
+                hi = new(Mathf.Max(hi.x, q.x), Mathf.Max(hi.y, q.y), Mathf.Max(hi.z, q.z));
+            }
+            CrownMesh.bounds = new Bounds((lo + hi) * 0.5f, hi - lo + Vector3.one * 0.1f);
+        }
+        ShapeDirty = ColourDirty = false;
     }
 
     public void BuildTrunk()
     {
         TrunkDirty = false;
-        var uv = new Vector2[TV.Length];
-        for (int i = 0; i < uv.Length; i++)
+        int n = TUp.Length;
+        var uv = new Vector2[n];
+        for (int i = 0; i < n; i++)
             uv[i] = Cells.Uv(Winter && TUp[i] > 0.55f ? Cells.Snow : TCell[i]);
-        Upload(TrunkMesh, TV, uv);
+        var guv = new Il2CppStructArray<UV2>(n);
+        Fall.Copy(uv, n, guv);
+        if (TV != null)
+        {
+            var gv = new Il2CppStructArray<UV3>(n);
+            var gn = new Il2CppStructArray<UV3>(n);
+            Fall.Copy(TV, n, gv);
+            Fall.Copy(TN, n, gn);
+            TrunkMesh.vertices = gv;
+            TrunkMesh.normals = gn;
+            TrunkMesh.uv = guv;
+            TrunkMesh.triangles = Sequence(n);
+            TrunkMesh.RecalculateBounds();
+            TV = null; TN = null;
+        }
+        else TrunkMesh.uv = guv;
     }
 
-    static void Upload(Mesh m, Vector3[] v, Vector2[] uv)
+    static Il2CppStructArray<int> Sequence(int n)
     {
-        bool first = m.vertexCount != v.Length;
-        if (first) m.Clear();
-        m.vertices = new Il2CppStructArray<Vector3>(v);
-        m.uv = new Il2CppStructArray<Vector2>(uv);
-        if (first)
-        {
-            var tri = new int[v.Length];
-            for (int i = 0; i < tri.Length; i++) tri[i] = i;
-            m.triangles = new Il2CppStructArray<int>(tri);
-        }
-        m.RecalculateNormals();
-        m.RecalculateBounds();
+        var tri = new int[n];
+        for (int i = 0; i < n; i++) tri[i] = i;
+        return new Il2CppStructArray<int>(tri);
     }
 
     public void Destroy()
@@ -236,7 +318,7 @@ internal static class TreeMaker
 {
     public static Tree Make(Style style, Transform game, Material paper, int layer)
     {
-        var at = game.position;
+        Vector3 at = game.position;
         int seed = Mathf.RoundToInt(at.x * 10f) * 73856093 ^ Mathf.RoundToInt(at.z * 10f) * 19349663 ^ (int)style * 83492791;
         var rng = new System.Random(seed);
         float R() => (float)rng.NextDouble();
@@ -247,12 +329,13 @@ internal static class TreeMaker
         var crown = new MeshKit();
         if (style == Style.Oak) Oak(t, trunk, crown, rng); else Palm(t, trunk, crown, rng);
 
-        t.TV = trunk.V.ToArray(); t.TUp = trunk.Up.ToArray(); t.TCell = trunk.Cell.ToArray();
-        t.CV = crown.V.ToArray(); t.CUp = crown.Up.ToArray(); t.CPart = crown.Part.ToArray(); t.CRole = crown.Cell.ToArray();
+        t.TV = trunk.V.ToArray(); t.TN = trunk.N.ToArray(); t.TUp = trunk.Up.ToArray(); t.TCell = trunk.Cell.ToArray();
+        t.CV = crown.V.ToArray(); t.CN = crown.N.ToArray(); t.CUp = crown.Up.ToArray(); t.CPart = crown.Part.ToArray(); t.CRole = crown.Cell.ToArray();
 
         t.Root = new GameObject("dice-seasons-tree");
         t.Root.layer = layer;
-        t.Root.transform.SetPositionAndRotation(t.Base, t.Yaw);
+        t.RootT = t.Root.transform;
+        t.RootT.SetPositionAndRotation(t.Base, t.Yaw);
         t.Root.transform.localScale = Vector3.one * t.Scale;
         t.TrunkMesh = new Mesh { name = "dice-seasons-trunk" };
         t.CrownMesh = new Mesh { name = "dice-seasons-crown" };
@@ -353,7 +436,7 @@ internal static class TreeMaker
             var at = new Vector3(Mathf.Cos(a) * 0.06f, -0.06f, Mathf.Sin(a) * 0.06f);
             var nut = new MeshKit();
             nut.Blob(0.045f, 1f, rng, 0, 3);
-            for (int v = 0; v < nut.V.Count; v++) { crown.V.Add(nut.V[v] + at); crown.Up.Add(nut.Up[v]); crown.Part.Add(0); crown.Cell.Add(3); }
+            for (int v = 0; v < nut.V.Count; v++) { crown.V.Add(nut.V[v] + at); crown.N.Add(nut.N[v]); crown.Up.Add(nut.Up[v]); crown.Part.Add(0); crown.Cell.Add(3); }
         }
         int fronds = 6 + rng.Next(3);
         float f0 = R() * 6.283f;
@@ -407,7 +490,9 @@ internal static class Trees
     static float _nextScan;
     static object _hover;
     static Vector3 _lastGround;
-    static bool _haveGround, _noMouse;
+    static bool _haveGround, _noMouse, _haveMouse;
+    static Vector2 _lastMouse;
+    static float _lastGroundT;
     static float Rnd => (float)R.NextDouble();
 
     public static int Count => List.Count;
@@ -425,14 +510,44 @@ internal static class Trees
         };
     }
 
-    public static void Season(SeasonKind s, int ti)
+    // A new season (or turn of it). Trees in sight change one after another over several seconds; the rest just are
+    // the new season when the camera gets there.
+    public static void Season(SeasonKind s, int ti, bool animate = true)
     {
         bool changed = s != Shown || ti != _ti;
         Shown = s; _ti = ti;
         float now = Time.time;
-        foreach (var t in List) t.Targets(s, ti, changed, now);
-        if (s != SeasonKind.Autumn) Litter.Clear();
-        else foreach (var t in List) Seed(t);
+        foreach (var t in List) t.Targets(s, ti, animate && changed && t.Active && View.Visible(t.Base, 2.5f), now, Spread);
+        if (s == SeasonKind.Spring || s == SeasonKind.Summer) Litter.Fade(animate && changed ? Spread * 1.3f : 0f);
+        Litter.Winter(s == SeasonKind.Winter);
+        if (s == SeasonKind.Autumn) foreach (var t in List) Seed(t);
+        Flowers(s, animate && changed, now);
+    }
+
+    public const float Spread = 7f;
+
+    // Wild flowers are under the snow in winter and come back in spring.
+    static void Flowers(SeasonKind s, bool animate, float now)
+    {
+        bool hide = s == SeasonKind.Winter;
+        foreach (var f in Blooms.Values)
+        {
+            f.Hide = hide;
+            f.At = animate && f.T != null && View.Visible(f.T.position, 1f) ? now + Rnd * Spread * 1.2f : now;
+        }
+    }
+
+    sealed class Bloom { public Transform T; public List<Renderer> R = new(); public bool Hide, Hidden; public float At; }
+    static readonly Dictionary<IntPtr, Bloom> Blooms = new();
+
+    static void FlowerFrame(float t)
+    {
+        foreach (var f in Blooms.Values)
+        {
+            if (f.Hide == f.Hidden || t < f.At) continue;
+            f.Hidden = f.Hide;
+            foreach (var r in f.R) if (r != null) r.enabled = !f.Hidden;
+        }
     }
 
     // Leaves already on the ground when autumn is under way.
@@ -447,7 +562,7 @@ internal static class Trees
         {
             float a = Rnd * 6.283f, r = (0.12f + 0.85f * Mathf.Sqrt(Rnd)) * t.Scale;
             var p = t.Base + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r) + down * Rnd;
-            if (!Ground.Height(p, out float y, out _)) continue;
+            if (!Ground.Solid(p, out float y)) continue;
             int part = R.Next(t.PartLight.Length);
             byte cell = t.PartLight[part] == Cells.SummerLight ? Cells.TurningLight : (Rnd < 0.6f ? t.PartLight[part] : t.PartDark[part]);
             Litter.Add(new Vector3(p.x, y, p.z), cell, Rnd * 360f, 0.06f * (0.8f + Rnd * 0.5f));
@@ -470,11 +585,13 @@ internal static class Trees
                 continue;
             }
             bool on = t.Game.gameObject.activeInHierarchy;
-            if (t.Root.activeSelf != on) t.Root.SetActive(on);
+            if (t.Active != on) { t.Active = on; t.Root.SetActive(on); }
             foreach (var r in t.Hidden) if (r != null && r.enabled) r.enabled = false;
         }
         foreach (var key in new List<IntPtr>(Firs.Keys))
             if (Firs[key].T == null) Firs.Remove(key);
+        foreach (var key in new List<IntPtr>(Blooms.Keys))
+            if (Blooms[key].T == null) Blooms.Remove(key);
         if (!Enabled) return;
         foreach (var grid in Ground.All)
         {
@@ -487,7 +604,16 @@ internal static class Trees
                 var child = parent.GetChild(i);
                 var key = child.Pointer;
                 if (All.ContainsKey(key) || Firs.ContainsKey(key) || Seen.Contains(key)) continue;
-                if (!child.name.StartsWith("tree-")) { Seen.Add(key); continue; }
+                var name = child.name;
+                if (name.Contains("flower-flower") || name.Contains("plains-flower"))
+                {
+                    Seen.Add(key);
+                    var b = new Bloom { T = child, Hide = Shown == SeasonKind.Winter };
+                    foreach (var r in child.GetComponentsInChildren<MeshRenderer>(true)) b.R.Add(r);
+                    Blooms[key] = b;
+                    continue;
+                }
+                if (!name.StartsWith("tree-")) { Seen.Add(key); continue; }
                 if (style == null) Firs[key] = new Fir { T = child, Base = child.position };
                 else { Seen.Add(key); Waiting.Enqueue((child, style.Value)); }
             }
@@ -502,6 +628,8 @@ internal static class Trees
         List.Clear(); All.Clear(); Seen.Clear(); Waiting.Clear();
         foreach (var f in Firs.Values) if (f.T != null && f.Moved) f.T.localRotation = f.Rest;
         Firs.Clear();
+        foreach (var f in Blooms.Values) if (f.Hidden) foreach (var r in f.R) if (r != null) r.enabled = true;
+        Blooms.Clear();
         _hover = null;
     }
 
@@ -517,7 +645,7 @@ internal static class Trees
             if (game == null) continue;
             var tree = TreeMaker.Make(style, game, paper, layer);
             foreach (var r in game.GetComponentsInChildren<MeshRenderer>(true)) { r.enabled = false; tree.Hidden.Add(r); }
-            tree.Targets(Shown, _ti, false, t);
+            tree.Targets(Shown, _ti, false, t, 0f);
             if (Shown == SeasonKind.Autumn) Seed(tree);
             tree.BuildTrunk();
             tree.BuildCrown(Shown);
@@ -525,16 +653,20 @@ internal static class Trees
             List.Add(tree);
         }
 
-        int rebuilt = 0;
+        int seenBuilt = 0, hiddenBuilt = 0;
         bool autumn = Shown == SeasonKind.Autumn;
         foreach (var tree in List)
         {
-            if (tree.Root == null || !tree.Root.activeSelf) continue;
-            bool near = View.Near(tree.Base, 4f);
-            tree.Grow(dt, t, near && Fall.Particles);
-            if (tree.TrunkDirty && rebuilt < 40) { tree.BuildTrunk(); rebuilt++; }
-            if (tree.CrownDirty && rebuilt < 40) { tree.BuildCrown(Shown); rebuilt++; }
-            if (!near) continue;
+            if (!tree.Active) continue;
+            bool seen = View.Visible(tree.Base, 2.5f);
+            if (tree.Moving)
+            {
+                if (seen) tree.Grow(dt, t, Fall.Particles);
+                else tree.Snap();
+            }
+            if (tree.TrunkDirty && (seen ? seenBuilt++ < 80 : hiddenBuilt++ < 20)) tree.BuildTrunk();
+            if (tree.CrownDirty && (seen ? seenBuilt++ < 80 : hiddenBuilt++ < 20)) tree.BuildCrown(Shown);
+            if (!seen) continue;
             Sway(tree, dt, t);
             if (!Fall.Particles) continue;
             // Leaves let go now and then, more in gusts and late in autumn.
@@ -554,6 +686,7 @@ internal static class Trees
             }
         }
         foreach (var fir in Firs.Values) ShakeFir(fir, dt);
+        FlowerFrame(t);
         if (Mouse) Plugin.Try("mouse", () => Cursor(t));
     }
 
@@ -571,7 +704,7 @@ internal static class Trees
             tree.ShakeT += dt;
             shake = tree.ShakeAmp * Mathf.Exp(-tree.ShakeT * 3.2f) * Mathf.Sin(tree.ShakeT * 15f);
         }
-        tree.Root.transform.rotation = Quaternion.AngleAxis(lean * 0.3f, axis) * Quaternion.AngleAxis(shake, tree.ShakeAxis) * tree.Yaw;
+        tree.RootT.rotation = Quaternion.AngleAxis(lean * 0.3f, axis) * Quaternion.AngleAxis(shake, tree.ShakeAxis) * tree.Yaw;
         var local = Quaternion.Inverse(tree.Yaw) * axis;
         var localShake = Quaternion.Inverse(tree.Yaw) * tree.ShakeAxis;
         tree.Crown.localRotation = Quaternion.AngleAxis(lean * 0.7f, local) * Quaternion.AngleAxis(shake * 0.8f, localShake);
@@ -594,28 +727,36 @@ internal static class Trees
         if (mouse == null) return;
         Vector2 m;
         try { m = mouse.position.ReadValue(); } catch (Exception) { _noMouse = true; throw; }
+        // Nothing to do while the mouse rests away from the trees (moves come in bursts, so the last point stays).
+        if (_haveMouse && Mathf.Abs(m.x - _lastMouse.x) + Mathf.Abs(m.y - _lastMouse.y) < 0.5f && _hover == null) return;
+        _lastMouse = m; _haveMouse = true;
         var ray = View.Cam.ScreenPointToRay(new Vector3(m.x, m.y, 0f));
-        if (ray.direction.y > -0.01f) return;
-        var ground = ray.origin + ray.direction * (-ray.origin.y / ray.direction.y);
+        Vector3 ro = ray.origin, rd = ray.direction;
+        if (rd.y > -0.01f) return;
+        var ground = ro + rd * (-ro.y / rd.y);
         var moved = ground - _lastGround;
-        bool moving = _haveGround && moved.magnitude > 0.01f && moved.magnitude < 6f;
-        _lastGround = ground; _haveGround = true;
+        float since = t - _lastGroundT;
+        bool moving = _haveGround && since < 0.3f && moved.magnitude > 0.01f && moved.magnitude < 6f;
+        _lastGround = ground; _haveGround = true; _lastGroundT = t;
         var dir = moving ? new Vector3(moved.x, 0f, moved.z).normalized : Vector3.zero;
-        float speed = moving ? Mathf.Clamp(moved.magnitude / Mathf.Max(Time.deltaTime, 0.005f), 0f, 30f) : 0f;
+        float speed = moving ? Mathf.Clamp(moved.magnitude / Mathf.Max(since, 0.005f), 0f, 30f) : 0f;
 
         object best = null;
         float bestScore = 1f;
+        // Only trees close to where the ray meets the ground can be under the cursor.
         foreach (var tree in List)
         {
-            if (tree.Root == null || !tree.Root.activeSelf || !View.Near(tree.Base)) continue;
-            float d = Vector3.Cross(ray.direction, tree.HoverCentre - ray.origin).magnitude / tree.HoverRadius;
+            float gx = tree.Base.x - ground.x, gz = tree.Base.z - ground.z;
+            if (gx * gx + gz * gz > 9f || !tree.Active) continue;
+            float d = Vector3.Cross(rd, tree.HoverCentre - ro).magnitude / tree.HoverRadius;
             if (d < bestScore) { bestScore = d; best = tree; }
         }
         foreach (var fir in Firs.Values)
         {
-            if (fir.T == null || !View.Near(fir.Base)) continue;
+            float gx = fir.Base.x - ground.x, gz = fir.Base.z - ground.z;
+            if (gx * gx + gz * gz > 9f || fir.T == null) continue;
             var c = fir.Base + Vector3.up * 1.1f;
-            float d = Vector3.Cross(ray.direction, c - ray.origin).magnitude / 0.55f;
+            float d = Vector3.Cross(rd, c - ro).magnitude / 0.55f;
             if (d < bestScore) { bestScore = d; best = fir; }
         }
         if (best != null && best != _hover && moving) { Touch(best, dir, speed, t); Touches++; }
@@ -638,7 +779,7 @@ internal static class Trees
                 for (int i = 0; i < 14; i++)
                 {
                     var p = fir.Base + new Vector3((Rnd - 0.5f) * 0.7f, 0.6f + Rnd * 1.2f, (Rnd - 0.5f) * 0.7f);
-                    Fall.Flake(p, dir * 0.4f + UnityEngine.Random.insideUnitSphere * 0.3f, 0.03f);
+                    Fall.Flake(p, dir * 0.4f + Rand.InSphere() * 0.3f, 0.03f);
                 }
             return;
         }
@@ -652,7 +793,7 @@ internal static class Trees
             for (int i = 0; i < 16; i++)
             {
                 var p = tree.World(tree.Pivot + new Vector3((Rnd - 0.5f) * 0.8f, Rnd * 0.6f, (Rnd - 0.5f) * 0.8f));
-                Fall.Flake(p, dir * 0.4f + UnityEngine.Random.insideUnitSphere * 0.3f, 0.03f);
+                Fall.Flake(p, dir * 0.4f + Rand.InSphere() * 0.3f, 0.03f);
             }
             return;
         }
@@ -673,6 +814,7 @@ internal static class Trees
             int part = R.Next(tree.PartTarget.Length);
             tree.PartTarget[part] = Mathf.Max(0.3f, tree.PartTarget[part] - 0.08f);
             tree.StartAt = Mathf.Min(tree.StartAt, Time.time);
+            tree.Moving = true;
         }
     }
 }

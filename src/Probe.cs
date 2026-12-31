@@ -145,4 +145,47 @@ internal static class Probe
         }
         sb.AppendLine($"  {what} mesh '{mesh.name}' {uv.Length} vertices, cells (x,y from bottom): " + string.Join(" ", cells.OrderByDescending(e => e.Value).Select(e => $"{e.Key.Item1},{e.Key.Item2}:{e.Value}")));
     }
+
+    // Copies of every Viking building's looks in a row where the camera looks, to see their roofs through the seasons
+    // (a test match rarely has them all). Only meshes: the copies have no scripts and take no part in the game.
+    static GameObject _showcase;
+
+    public static void Showcase(bool on)
+    {
+        if (_showcase != null) Object.Destroy(_showcase);
+        _showcase = null;
+        if (!on) return;
+        var root = new GameObject("dice-seasons-showcase");
+        root.SetActive(false);
+        var names = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (var t in Resources.FindObjectsOfTypeAll<Transform>())
+        {
+            if (t == null || t.parent != null || t.gameObject.scene.IsValid()) continue;
+            var name = t.name;
+            if (!name.Contains("Viking") || !seen.Add(name)) continue;
+            var visual = t.Find("Visual");
+            if (visual == null) continue;
+            var copy = Object.Instantiate(visual.gameObject, root.transform);
+            foreach (var mb in copy.GetComponentsInChildren<MonoBehaviour>(true)) Object.DestroyImmediate(mb);
+            foreach (var a in copy.GetComponentsInChildren<Animator>(true)) Object.DestroyImmediate(a);
+            copy.name = name;
+            names.Add(name);
+        }
+        int n = names.Count, perRow = 6;
+        for (int i = 0; i < n; i++)
+        {
+            var c = root.transform.GetChild(i);
+            var p = View.Focus + new Vector3((i % perRow - perRow / 2f) * 3.2f, 0f, -(i / perRow) * 3.2f);
+            Ground.Height(p, out float y, out _);
+            c.position = new Vector3(p.x, y, p.z);
+            c.rotation = Quaternion.identity;
+        }
+        root.SetActive(true);
+        int parts = 0;
+        foreach (var r in root.GetComponentsInChildren<MeshRenderer>(true))
+            if (r.gameObject.name.IndexOf("ship", StringComparison.OrdinalIgnoreCase) < 0 && Looks.Recolour(r, Looks.Kind.VikingBuilding)) parts++;
+        _showcase = root;
+        Plugin.L.LogInfo($"Showcase of {n} Viking buildings ({parts} parts recoloured): {string.Join(", ", names)}");
+    }
 }

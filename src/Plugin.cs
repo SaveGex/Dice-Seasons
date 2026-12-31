@@ -13,9 +13,9 @@ namespace Seasons;
 [BepInDependency("DiceModders.ModCore")]
 public sealed class Plugin : BasePlugin
 {
-    public const string Id = "dicekingdoms.seasons", Number = "0.2.0";
+    public const string Id = "dicekingdoms.seasons", Number = "0.3.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, DumpOnStart, Particles, SeasonalTrees, Mouse, Thaw, AutoUpdate;
+    internal static ConfigEntry<bool> TestCommands, DumpOnStart, Particles, SeasonalTrees, Mouse, Thaw, Roofs, AutoUpdate;
     static readonly HashSet<string> Reported = new();
 
     public override void Load()
@@ -29,6 +29,7 @@ public sealed class Plugin : BasePlugin
         SeasonalTrees = Config.Bind("Looks", "SeasonalTrees", true, "Generated oaks and palms in place of the islands' trees: oaks blossom, turn yellow and red, shed their leaves and stand bare in winter. Snow islands keep their firs.");
         Mouse = Config.Bind("Looks", "MouseInTrees", true, "Trees shake and drop leaves, petals or snow when the mouse brushes through them; the mouse pushes fallen leaves.");
         Thaw = Config.Bind("Looks", "ThawSnowIslands", true, "Snow islands (Vikings) thaw to tundra in spring and summer and freeze again for winter.");
+        Roofs = Config.Bind("Looks", "SlateRoofs", true, "Viking buildings lose the snow on their roofs outside winter: grey slate in spring, summer and autumn.");
         AutoUpdate = Config.Bind("Updates", "AutoUpdate", true, "Looks for a newer version on GitHub when the game starts and puts it in place for the next start.");
         Fall.Particles = Particles.Value; Trees.Enabled = SeasonalTrees.Value; Trees.Mouse = Mouse.Value;
         if (!on.IsOn) { Log.LogInfo("Switched off in the config."); return; }
@@ -53,6 +54,7 @@ public sealed class Plugin : BasePlugin
         Core.Match.IslandsSpawned += () => Try("islands", Looks.OnIslands);
         Core.Match.Rejoined += () => Try("rejoin", Looks.OnIslands);
         Core.Match.Ended += () => Try("end", Looks.OnEnd);
+        Core.Match.PhaseEntered += phase => Try("phase", () => Looks.OnPhase(phase));
         Core.Match.Reset += () => Try("reset", Looks.OnEnd);
         AddComponent<Driver>();
         Updater.Start(AutoUpdate.Value);
