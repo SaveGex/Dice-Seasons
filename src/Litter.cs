@@ -52,6 +52,21 @@ internal static class Litter
         set.Dirty = true;
     }
 
+    // The island's ground changed: leaves over what is now the sea go, the others settle on the ground as it is now.
+    public static void Reground(IntPtr grid)
+    {
+        if (!Sets.TryGetValue(grid, out var set)) return;
+        int gone = 0;
+        for (int i = set.Items.Count - 1; i >= 0; i--)
+        {
+            var it = set.Items[i];
+            if (!Ground.Height(it.Pos, out float y, out _) || Ground.Lava(it.Pos)) { set.Items.RemoveAt(i); gone++; continue; }
+            if (Mathf.Abs(y - it.Pos.y) > 0.005f) { it.Pos.y = y; set.Items[i] = it; }
+        }
+        set.Dirty = true;
+        if (gone > 0) Plugin.L.LogInfo($"Leaves: {gone} washed away with the ground.");
+    }
+
     // In winter the snow covers the leaves bit by bit; in spring the last ones rot away while the snow thaws.
     // Keep (a test switch) leaves them all lying where they are.
     public static bool Keep;

@@ -55,6 +55,7 @@ internal static class Drifts
     static readonly HashSet<IntPtr> Stamped = new();
     static readonly Dictionary<IntPtr, float> FastUntil = new();
     static readonly Queue<Job> ToMake = new();
+    static readonly Queue<long> ToReground = new();
     static readonly System.Random R = new();
     static float Rnd => (float)R.NextDouble();
     static SeasonKind _season = SeasonKind.Spring;
@@ -126,7 +127,7 @@ internal static class Drifts
     public static void Clear()
     {
         foreach (var p in Pieces.Values) Drop(p);
-        Pieces.Clear(); Sea.Clear(); Dirty.Clear(); Houses.Clear(); KnownBuildings.Clear(); Stamped.Clear(); FastUntil.Clear(); ToMake.Clear();
+        Pieces.Clear(); Sea.Clear(); Dirty.Clear(); Houses.Clear(); KnownBuildings.Clear(); Stamped.Clear(); FastUntil.Clear(); ToMake.Clear(); ToReground.Clear();
         _paper = null;
         if (_tex != null) Object.Destroy(_tex);
         _tex = null;
@@ -280,7 +281,7 @@ internal static class Drifts
         return Create(cx, cz, key);
     }
 
-    static Piece Create(int cx, int cz, long key)
+    static Piece Create(int cx, int cz, long key, Piece from = null)
     {
         var p = new Piece { Cx = cx, Cz = cz, X0 = cx * N * Cell, Z0 = cz * N * Cell };
         // Ground six cells beyond the piece on each side: the snow thins out toward cliff edges and the shore, so a
@@ -326,7 +327,10 @@ internal static class Drifts
             {
                 bool off = edge[j * M + i];
                 if (!off && houses != null) off = Inside(houses, new Vector3(p.X0 + i * Cell, 0f, p.Z0 + j * Cell), 0.02f);
+                if (!off) off = Ground.Lava(new Vector3(p.X0 + i * Cell, 0f, p.Z0 + j * Cell));
                 p.Off[j * N + i] = off;
+                // Made again after the ground changed: the snow it had, where it can still lie.
+                if (from != null && !off) { p.D[j * N + i] = from.D[j * N + i]; p.R0[j * N + i] = from.R0[j * N + i]; }
             }
         // Quads over level ground only: no snow hangs over a cliff or the sea.
         var tris = new List<int>(N * N * 6);
@@ -387,6 +391,57 @@ internal static class Drifts
     }
 
     static void Mark(Piece p) { if (p.Mesh is not null) Dirty.Add(p); }
+
+    // The island's ground changed under the snow (a wave, a meteor): each of its pieces is made again on the ground as
+    // it is now, a few a frame, keeping its snow where there is still ground for it; over what is now the sea it goes.
+    // Whether the ground under a piece is still as it was when the piece was made (the game builds the island's mesh
+    // again for other reasons too).
+    static bool Same(Piece p)
+    {
+        for (int j = 0; j < M; j++)
+            for (int i = 0; i < M; i++)
+            {
+                float was = p.G[j * M + i];
+                bool land = Ground.Height(new Vector3(p.X0 + i * Cell, 0f, p.Z0 + j * Cell), out float y, out _);
+                if (float.IsNaN(was) ? land : !land || Mathf.Abs(y - was) > 0.005f) return false;
+            }
+        // (Lava can come without the height changing.)
+        for (int j = 0; j < N; j++)
+            for (int i = 0; i < N; i++)
+                if (!p.Off[j * N + i] && Ground.Lava(new Vector3(p.X0 + i * Cell, 0f, p.Z0 + j * Cell))) return false;
+        return true;
+    }
+
+    public static void Reground(IntPtr island)
+    {
+        Sea.Clear();
+        foreach (var pair in Pieces) if (pair.Value.Island == island && !ToReground.Contains(pair.Key)) ToReground.Enqueue(pair.Key);
+    }
+
+    static void RegroundSome()
+    {
+        int checks = 48;
+        for (int n = 0; n < 12 && checks > 0 && ToReground.Count > 0; checks--)
+        {
+            long key = ToReground.Dequeue();
+            if (!Pieces.TryGetValue(key, out var old)) continue;
+            if (Same(old)) continue;
+            n++;
+            Pieces.Remove(key);
+            Dirty.Remove(old);
+            Drop(old);
+            var p = Create(old.Cx, old.Cz, key, old);
+            if (p == null) continue;
+            p.Settling = old.Settling;
+            p.Snap = true;
+            p.Showing = old.Showing;
+            if (p.Go != null) p.Go.SetActive(_shown && p.Showing);
+            Mark(p);
+            // Its neighbours draw their last row from it.
+            if (Pieces.TryGetValue(Key(p.Cx - 1, p.Cz), out var na)) Mark(na);
+            if (Pieces.TryGetValue(Key(p.Cx, p.Cz - 1), out var nb)) Mark(nb);
+        }
+    }
 
     // A changed sample: its piece, and the pieces whose last row or column it is.
     static void Changed(Piece p, int k)
@@ -451,6 +506,7 @@ internal static class Drifts
     public static void Frame(float dt, float t)
     {
         _madeThisFrame = 0;
+        if (ToReground.Count > 0) Plugin.Try("snow reground", RegroundSome);
         if (ToMake.Count > 0)
         {
             var job = ToMake.Peek();

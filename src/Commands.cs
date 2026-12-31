@@ -77,6 +77,56 @@ internal static class Commands
                     break;
                 }
                 case "shake": Trees.TestShake(_firAt, 1.2f); break;
+                case "ground":
+                {
+                    // ground: what changes on the island under the view when the game reshapes it.
+                    var gr = Ground.At(View.Focus);
+                    if (gr == null) { Plugin.L.LogInfo("No island under the view."); break; }
+                    var mf = gr.groundMeshFilter;
+                    var mesh = mf != null ? mf.sharedMesh : null;
+                    var o2 = gr.transform.position;
+                    float hgt = gr.Height(new Unity.Mathematics.float2(View.Focus.x - o2.x, View.Focus.z - o2.z));
+                    var hm = gr.heightMap;
+                    Plugin.L.LogInfo($"Ground: versions {gr.meshJobLastStartedVersion}/{gr.meshJobLastCompletedVersion}, mesh {(mesh != null ? mesh.GetInstanceID() : 0)} verts {(mesh != null ? mesh.vertexCount : 0)} bounds {(mesh != null ? mesh.bounds.ToString() : "-")}, island mesh {(gr.islandMesh != null ? gr.islandMesh.GetInstanceID() : 0)}, height here {hgt:0.000}, heightMap {(hm != null ? hm.GetType().Name : "null")}");
+                    break;
+                }
+                case "tsunami":
+                case "meteor":
+                {
+                    // tsunami [dx dz] / meteor [radius]: the game's own disaster on the island under the view (to test
+                    // what lies on the ground after it changes).
+                    var grid = Ground.At(View.Focus);
+                    if (grid == null) { Plugin.L.LogInfo("No island under the view."); break; }
+                    var nums = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var o = grid.transform.position;
+                    int cx = (int)(View.Focus.x - o.x), cz = (int)(View.Focus.z - o.z);
+                    bool wave = parts[0] == "tsunami";
+                    if (wave)
+                    {
+                        // Where the game itself would have the wave hit (a shore tile), unless given.
+                        var hit = new Unity.Mathematics.int2(cx, cz);
+                        if (nums.Length > 1) hit = new Unity.Mathematics.int2(int.Parse(nums[0]), int.Parse(nums[1]));
+                        else
+                        {
+                            // The shore tile nearest the view: land with the sea beside it.
+                            float best = 1e9f;
+                            for (int dz = -12; dz <= 12; dz++)
+                                for (int dx = -12; dx <= 12; dx++)
+                                {
+                                    var c = new Vector3(o.x + cx + dx + 0.5f, 0f, o.z + cz + dz + 0.5f);
+                                    if (!Ground.Height(c, out _, out _)) continue;
+                                    bool shore = !Ground.Height(c + Vector3.right, out _, out _) || !Ground.Height(c - Vector3.right, out _, out _) || !Ground.Height(c + Vector3.forward, out _, out _) || !Ground.Height(c - Vector3.forward, out _, out _);
+                                    if (shore && dx * dx + dz * dz < best) { best = dx * dx + dz * dz; hit = new Unity.Mathematics.int2(cx + dx, cz + dz); }
+                                }
+                        }
+                        cx = hit.x; cz = hit.y;
+                        grid.TsunamiDisaster(hit);
+                    }
+                    else
+                        grid.MeteoriteDisaster(new Unity.Mathematics.int2(cx, cz), nums.Length > 0 ? int.Parse(nums[0]) : 2);
+                    Plugin.L.LogInfo($"{parts[0]} on the island at ({cx}, {cz}), world {o.x + cx + 0.5f:0.0} {o.z + cz + 0.5f:0.0}.");
+                    break;
+                }
                 case "wind":
                 {
                     // wind: the wind the trees sway and the leaves fall in at the view (from Dice Weather's, if it is there).

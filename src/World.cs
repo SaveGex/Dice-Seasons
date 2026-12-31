@@ -66,10 +66,10 @@ internal static class Ground
 {
     public const float WaterLevel = -0.06f;
     const int Res = 4; // height samples per tile side
-    sealed class Entry { public IslandGrid Grid; public Vector3 Origin; public int Sx, Sy; public bool Snow; public float[] H; }
+    sealed class Entry { public IslandGrid Grid; public Vector3 Origin; public int Sx, Sy; public bool Snow; public float[] H; public sbyte[] Lava; public int Version = int.MinValue; }
     static readonly List<Entry> Grids = new();
     static Material _paper;
-    static float _nextForget;
+    static float _nextForget, _nextVersions;
 
     public static IEnumerable<IslandGrid> All { get { foreach (var e in Grids) if (e.Grid != null) yield return e.Grid; } }
 
@@ -82,15 +82,39 @@ internal static class Ground
             bool snow = false;
             try { snow = g.island?.Skins?.Biome == DiceKingdoms.Interface.Biome.SNOW; } catch (System.Exception) { }
             var size = g.size;
-            var e = new Entry { Grid = g, Origin = g.transform.position, Sx = size.x, Sy = size.y, Snow = snow, H = new float[size.x * size.y * Res * Res] };
+            var e = new Entry { Grid = g, Origin = g.transform.position, Sx = size.x, Sy = size.y, Snow = snow, H = new float[size.x * size.y * Res * Res], Lava = new sbyte[size.x * size.y] };
             System.Array.Fill(e.H, float.NaN);
+            System.Array.Fill(e.Lava, (sbyte)-1);
             Grids.Add(e);
         }
     }
 
     // Heights are remembered; the ground can change (the game builds and floods), so they are asked for again now and then.
+    // A disaster that changes an island (a wave washing land away, a meteor's crater) makes the game build the island's
+    // mesh again (a new mesh: the game's version counters are not reliable for this): then that island's heights are
+    // forgotten at once, and the snow and the leaves lying on it are laid again on the ground as it is now.
     public static void Tick()
     {
+        if (Time.unscaledTime >= _nextVersions)
+        {
+            _nextVersions = Time.unscaledTime + 0.5f;
+            foreach (var e in Grids)
+            {
+                if (e.Grid == null) continue;
+                int v;
+                try { var mf = e.Grid.groundMeshFilter; var m = mf != null ? mf.sharedMesh : null; if (m == null) continue; v = m.GetInstanceID(); } catch (System.Exception) { continue; }
+                if (v == e.Version) continue;
+                bool first = e.Version == int.MinValue;
+                e.Version = v;
+                if (first) continue;
+                System.Array.Fill(e.H, float.NaN);
+                System.Array.Fill(e.Lava, (sbyte)-1);
+                var grid = e.Grid;
+                Plugin.L.LogInfo("Island ground changed: snow and leaves laid again.");
+                Plugin.Try("reground snow", () => Drifts.Reground(grid.Pointer));
+                Plugin.Try("reground leaves", () => Litter.Reground(grid.Pointer));
+            }
+        }
         if (Time.unscaledTime < _nextForget) return;
         _nextForget = Time.unscaledTime + 12f;
         foreach (var e in Grids) System.Array.Fill(e.H, float.NaN);
@@ -129,6 +153,23 @@ internal static class Ground
             e.H[k] = h;
         }
         return h;
+    }
+
+    // Lava (a meteor's crater) under a point: no snow or leaf lies on it.
+    public static bool Lava(Vector3 p)
+    {
+        var e = EntryAt(p);
+        if (e == null) return false;
+        int ix = (int)(p.x - e.Origin.x), iz = (int)(p.z - e.Origin.z);
+        int k = iz * e.Sx + ix;
+        if ((uint)k >= (uint)e.Lava.Length) return false;
+        if (e.Lava[k] < 0)
+        {
+            bool lava = false;
+            try { var n = e.Grid.GetNature(new int2(ix, iz)); lava = n != null && n.HasValue && n.Value == DiceKingdoms.Game.NatureTile.LAVA; } catch (System.Exception) { }
+            e.Lava[k] = (sbyte)(lava ? 1 : 0);
+        }
+        return e.Lava[k] == 1;
     }
 
     // Ground height under a point; false over the sea (y is then the water level).
