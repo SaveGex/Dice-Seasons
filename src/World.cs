@@ -199,7 +199,7 @@ internal static class Cells
     static Vector2[] Make() { var t = new Vector2[64]; for (int c = 0; c < 64; c++) t[c] = new(((c & 7) + 0.5f) / 8f, ((c >> 3) + 0.5f) / 8f); return t; }
     public static Vector2 Uv(byte cell) => Table[cell & 63];
     static byte C(int x, int y) => (byte)(x | (y << 3));
-    public static readonly byte Trunk = C(0, 2), Snow = C(2, 2), White = C(5, 2), Rain = C(2, 1);
+    public static readonly byte Trunk = C(0, 2), Snow = C(2, 2), White = C(5, 2), Rain = C(2, 1), SnowShade = C(4, 3);
     public static readonly byte SpringLight = C(1, 2), SpringDark = C(1, 1), SummerLight = C(4, 0), SummerDark = C(6, 1);
     public static readonly byte TurningLight = C(4, 1), TurningDark = C(5, 3);
     public static readonly byte YellowLight = C(1, 4), YellowDark = C(1, 3), OrangeLight = C(1, 5), OrangeDark = C(0, 6);

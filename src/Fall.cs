@@ -43,6 +43,7 @@ internal static class Fall
     static float _carry, _snowStart = -1f;
     static readonly Vector3 Away = new(0f, -9999f, 0f);
     public static int Alive { get; private set; }
+    public static float SnowIntensity { get; private set; }
     public static bool Particles = true;
 
     static float Rnd => (float)R.NextDouble();
@@ -160,9 +161,10 @@ internal static class Fall
     static void Weather(float dt, float t, SeasonKind season, SeasonLook look)
     {
         Wind.Storm = 0f;
-        if (season != SeasonKind.Winter || look.WeatherRate <= 0) { _snowStart = -1f; return; }
+        if (season != SeasonKind.Winter || look.WeatherRate <= 0) { _snowStart = -1f; SnowIntensity = 0f; return; }
         float n = Noise.Perlin(t * 0.011f, 4.2f);
         float intensity = Mathf.Lerp(0.12f, 1f, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((n - 0.25f) * 1.8f)));
+        SnowIntensity = intensity;
         if (intensity > 0.8f) Wind.Storm = (intensity - 0.8f) * 3f;
         float area = Mathf.Clamp(View.Wide / 60f, 0.5f, 3f);
         float top = Mathf.Clamp(View.Height * 0.3f, 5f, 16f);

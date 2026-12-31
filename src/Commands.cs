@@ -6,7 +6,8 @@ using UnityEngine;
 namespace Seasons;
 
 // For testing without touching the game: lines written to BepInEx/cache/seasons/cmd.txt are run once and the file is
-// removed. Only looks and pictures: nothing here can change the match.
+// removed. Only looks and pictures, with one exception for test matches: "press" clicks a button of the game's interface
+// (to move a test match on to its next turns), just as a player would.
 //   shot NAME      picture of the game into BepInEx/cache/seasons/NAME.png
 //   preview        the next season's looks (like F8)
 //   season N [T]   looks of season N (0 spring .. 3 winter) at its turn T (0..2); "season off" goes back to the real one
@@ -15,8 +16,11 @@ namespace Seasons;
 //   palms on|off   palms on every green island, to look at them without a desert civilization
 //   people         every animated or skinned thing in the scene, into people.txt
 //   dump           scene dump (like F7)
+//   buttons        the clickable buttons of the interface and their labels
+//   press TEXT     click the first button whose label or name contains TEXT (e.g. "press Ready")
 internal static class Commands
 {
+    static Vector3 _firAt;
     static readonly string Dir = Path.Combine(Paths.CachePath, "seasons");
     static readonly string File_ = Path.Combine(Dir, "cmd.txt");
 
@@ -49,10 +53,50 @@ internal static class Commands
                 case "emission": Probe.Emission(); break;
                 case "particles": Fall.Particles = arg != "off"; if (!Fall.Particles) Fall.KillAll(); break;
                 case "fps":
-                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, touched {Trees.Touches}, kicked {Trees.Kicked}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}");
-                    Driver.Frames = 0; Driver.Seconds = 0; Driver.Worst = 0;
+                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, drifts {Drifts.Count}, broken {Drifts.Broken}, villagers {Villagers.Count} raked {Villagers.Raked} shovelled {Villagers.Shovelled}, touched {Trees.Touches}, kicked {Trees.Kicked}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}; ms per frame: {Driver.Report()}");
+                    Driver.Frames = 0; Driver.Seconds = 0; Driver.Worst = 0; Array.Clear(Driver.Spent, 0, Driver.Spent.Length);
                     break;
                 case "litter": Litter.Keep = arg == "keep"; Plugin.L.LogInfo("Fallen leaves " + (Litter.Keep ? "stay (test)" : "follow the seasons")); break;
+                case "drifts": Drifts.Show(arg != "hide"); break;
+                case "villagers": Villagers.Report(); break;
+                case "buttons":
+                case "press":
+                {
+                    // buttons: list the clickable buttons with their labels; press TEXT: click the first one whose label contains TEXT.
+                    foreach (var b in UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>())
+                    {
+                        if (b == null || !b.isActiveAndEnabled || !b.interactable) continue;
+                        var label = b.GetComponentInChildren<TMPro.TMP_Text>();
+                        string text = label != null ? label.text : "";
+                        if (parts[0] == "buttons") { Plugin.L.LogInfo($"Button '{b.name}' label '{text}' at {Looks.Path(b.transform)}"); continue; }
+                        if ((text ?? "").IndexOf(arg, StringComparison.OrdinalIgnoreCase) < 0 && b.name.IndexOf(arg, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        b.onClick.Invoke();
+                        Plugin.L.LogInfo($"Pressed '{b.name}' ('{text}').");
+                        break;
+                    }
+                    break;
+                }
+                case "shake": Trees.TestShake(_firAt, 1.2f); break;
+                case "look":
+                {
+                    // look snow [radius] | look X Z [radius]: fly the game's camera there.
+                    var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    Vector3 at; float radius;
+                    if (a.Length > 0 && a[0] == "snow") { if (!Drifts.Deepest(out at)) break; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
+                    else if (a.Length > 0 && a[0] == "villager") { if (!Villagers.Some(out at)) break; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
+                    else if (a.Length > 0 && a[0] == "fir") { if (!Trees.SomeFir(out at)) break; _firAt = at; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
+                    // The game's camera breaks below about this (its pitch curve has nothing for lower heights).
+                    else { at = new Vector3(float.Parse(a[0], inv), 0f, float.Parse(a[1], inv)); radius = a.Length > 2 ? float.Parse(a[2], inv) : 3f; }
+                    radius = Math.Max(radius, 2f);
+                    var cm = UnityEngine.Object.FindObjectOfType<DiceKingdoms.Interface.CameraMovement>();
+                    if (cm == null) { Plugin.L.LogInfo("No camera movement found."); break; }
+                    var f = new DiceKingdoms.Interface.CameraMovement.Focus(new Unity.Mathematics.float2(at.x, at.z), radius, Time.time + 0.6f, true);
+                    cm.focus = new Il2CppSystem.Nullable<DiceKingdoms.Interface.CameraMovement.Focus>(f);
+                    Plugin.L.LogInfo($"Camera to ({at.x:0.00}, {at.z:0.00}), radius {radius}.");
+                    break;
+                }
+                case "plough": Drifts.TestPlough(View.Focus, arg.Length > 0 ? float.Parse(arg, System.Globalization.CultureInfo.InvariantCulture) : 6f); break;
                 case "vikings": Probe.Showcase(arg != "off"); break;
                 case "palms": Trees.ForcePalms = arg == "on"; Trees.Clear(); break;
                 case "dump": Dump.Write(); break;

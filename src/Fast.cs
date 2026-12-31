@@ -138,6 +138,7 @@ internal static class Mathf
     public static float InverseLerp(float a, float b, float v) => a != b ? Clamp01((v - a) / (b - a)) : 0f;
     public static float SmoothStep(float from, float to, float t) { t = Clamp01(t); t = -2f * t * t * t + 3f * t * t; return to * t + from * (1f - t); }
     public static int FloorToInt(float v) => (int)MathF.Floor(v);
+    public static int CeilToInt(float v) => (int)MathF.Ceiling(v);
     public static int RoundToInt(float v) => (int)MathF.Round(v);
     public static float PerlinNoise(float x, float y) => Noise.Perlin(x, y);
 }

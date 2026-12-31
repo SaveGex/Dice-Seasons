@@ -15,7 +15,7 @@ namespace Seasons;
 internal static class Litter
 {
     const int Cap = 2600;
-    struct Item { public Vector3 Pos; public float Yaw, Size, Tilt, BuryAt; public byte Cell; }
+    struct Item { public Vector3 Pos; public float Yaw, Size, Tilt, BuryAt, Lift; public byte Cell; public bool Heap; }
     sealed class Set
     {
         public IslandGrid Grid;
@@ -46,7 +46,9 @@ internal static class Litter
         var set = SetOf(grid);
         if (set is null) return;
         if (set.Items.Count >= Cap) set.Items.RemoveAt(R.Next(set.Items.Count));
-        set.Items.Add(new Item { Pos = pos, Yaw = yaw, Size = size, Tilt = (Rnd - 0.5f) * 0.3f, Cell = cell, BuryAt = _winter && !Keep ? Time.time + 12f + Rnd * 30f : 0f });
+        // Each leaf keeps its own small height above the ground, so overlapping leaves never swap places.
+        float tilt = (Rnd - 0.5f) * 0.3f;
+        set.Items.Add(new Item { Pos = pos, Yaw = yaw, Size = size, Tilt = tilt, Lift = 0.01f + Mathf.Abs(tilt) * size * 0.7f + Rnd * 0.008f, Cell = cell, BuryAt = _winter && !Keep ? Time.time + 12f + Rnd * 30f : 0f });
         set.Dirty = true;
     }
 
@@ -141,6 +143,56 @@ internal static class Litter
     }
 
     // Leaves blown up by gusts or pushed by the mouse fly again.
+    // Villagers: the nearest loose leaf (not one already raked into a heap) within r of a point.
+    public static bool Nearest(Vector3 at, float r, out Vector3 pos)
+    {
+        pos = default;
+        var grid = Ground.At(at);
+        if (grid is null || !Sets.TryGetValue(grid.Pointer, out var set)) return false;
+        float best = r * r;
+        bool found = false;
+        foreach (var it in set.Items)
+        {
+            if (it.Heap || it.BuryAt > 0f) continue;
+            float dx = it.Pos.x - at.x, dz = it.Pos.z - at.z, d = dx * dx + dz * dz;
+            if (d < best) { best = d; pos = it.Pos; found = true; }
+        }
+        return found;
+    }
+
+    // A villager's rake: up to max loose leaves within r of `at` go onto the heap at `heap`, a low cone of leaves
+    // lying every which way; a few fly up on the way.
+    public static int Rake(Vector3 at, float r, int max, Vector3 heap)
+    {
+        var grid = Ground.At(at);
+        if (grid is null || !Sets.TryGetValue(grid.Pointer, out var set) || !Ground.Height(heap, out float hy, out _)) return 0;
+        int n = 0;
+        float r2 = r * r;
+        bool seen = View.Visible(at, 1f);
+        for (int i = set.Items.Count - 1; i >= 0 && n < max; i--)
+        {
+            var it = set.Items[i];
+            if (it.Heap) continue;
+            float dx = it.Pos.x - at.x, dz = it.Pos.z - at.z;
+            if (dx * dx + dz * dz > r2) continue;
+            if (seen && Fall.Particles && Rnd < 0.35f)
+            {
+                var to = (heap - it.Pos); to.y = 0f;
+                Fall.Leaf(it.Pos + Vector3.up * 0.03f, to.normalized * (0.4f + Rnd * 0.4f) + Vector3.up * (0.4f + Rnd * 0.5f), it.Cell, it.Size);
+            }
+            float d = 0.24f * Mathf.Sqrt(Rnd), a = Rnd * Mathf.PI * 2f;
+            it.Pos = new Vector3(heap.x + Mathf.Cos(a) * d, hy, heap.z + Mathf.Sin(a) * d);
+            it.Lift = 0.012f + 0.1f * Mathf.Pow(1f - d / 0.24f, 1.3f) * (0.6f + 0.4f * Rnd);
+            it.Tilt = (Rnd - 0.5f) * 1.1f;
+            it.Yaw = Rnd * 360f;
+            it.Heap = true;
+            set.Items[i] = it;
+            set.Dirty = true;
+            n++;
+        }
+        return n;
+    }
+
     public static int Kick(Vector3 at, float radius, Vector3 push)
     {
         var grid = Ground.At(at);
@@ -215,7 +267,7 @@ internal static class Litter
             if (it.BuryAt > 0f && t > it.BuryAt) { size *= Mathf.Clamp01(1f - (t - it.BuryAt) / 5f); s.Dirty = true; }
             var rot = Quaternion.Euler(it.Tilt * 40f, it.Yaw, it.Tilt * 25f);
             float w = size * 0.6f;
-            var p = it.Pos + Vector3.up * (0.012f + (i % 7) * 0.0012f);
+            var p = it.Pos + Vector3.up * it.Lift;
             int b = i * 4;
             v[b] = p + rot * new Vector3(0f, 0f, size);
             v[b + 1] = p + rot * new Vector3(w, 0f, 0f);

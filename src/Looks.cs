@@ -84,6 +84,8 @@ internal static class Looks
         _volumeObject = null; _balance = null; _colour = null; _picSet = false;
         Plugin.Try("trees", Trees.Clear);
         Plugin.Try("litter", Litter.Clear);
+        Plugin.Try("drifts", Drifts.Clear);
+        Plugin.Try("villagers", Villagers.Clear);
         Plugin.Try("fall", Fall.Clear);
         if (_label != null) Object.Destroy(_label.gameObject);
         _label = null;
@@ -141,6 +143,7 @@ internal static class Looks
         Ground.Tick();
         Plugin.Try("trees scan", Trees.Scan);
         Plugin.Try("buildings", ScanBuildings);
+        Plugin.Try("drift scan", Drifts.Scan);
         Plugin.Try("label", UpdateLabel);
     }
 
@@ -157,6 +160,8 @@ internal static class Looks
             foreach (var (r, conifer) in Renderers(grid)) if (Recolour(r, KindOf(conifer, snow))) recoloured++;
         }
         foreach (var live in Lives.Values) Target(live, s, ti);
+        // Shaken firs keep their own palette until their snow is back.
+        foreach (var b in Bares.Values) Assign(b.R, b.Tex);
         _blendStart = Time.time;
         _blendLength = animate ? BlendSeconds : 0f;
         Plugin.Try("picture", () => PictureTarget(look, animate));
@@ -165,12 +170,14 @@ internal static class Looks
         _appliedTi = ti;
         _appliedVersion = Tuning.Version;
         Plugin.Try("trees season", () => Trees.Season(s, ti, animate && turned));
+        Plugin.Try("drifts season", () => Drifts.Season(s, ti, animate && turned));
         Plugin.L.LogInfo($"Looks of {s} (turn {ti + 1} of it) on {recoloured} island parts{(animate ? ", easing in" : "")} (game turn {Season.Turn}{(_preview.HasValue ? ", preview" : "")}).");
     }
 
     // Every frame from Driver: eases the palettes, the sun and the picture towards the season.
-    public static void Frame(float t)
+    public static void Frame(float t, float dt)
     {
+        BareFrame(t, dt);
         if (_blendLength <= 0f || t > _blendStart + _blendLength + 0.5f) return;
         Blend(t);
     }
@@ -210,8 +217,11 @@ internal static class Looks
         }
         Sun(default, true);
         foreach (var live in Lives.Values) if (live.Tex != null) Object.Destroy(live.Tex);
+        foreach (var b in Bares.Values) if (b.Tex != null) Object.Destroy(b.Tex);
         Lives.Clear();
         Ours.Clear();
+        ByTex.Clear();
+        Bares.Clear();
     }
 
     static void Original(Renderer r)
@@ -296,7 +306,140 @@ internal static class Looks
         live.Tex.Apply(false);
         Lives[key] = live;
         Ours.Add(live.Tex.Pointer);
+        ByTex[live.Tex.Pointer] = live;
         return live;
+    }
+
+    // A fir shaken in winter drops its snow: it gets a palette of its own without snow, which eases back to the
+    // shared one while it snows. True when there was snow to drop.
+    sealed class Bare { public List<Renderer> R; public Live Shared; public Texture2D Tex; public Color[] From, Now; public float Back, K, Next; }
+    static readonly Dictionary<IntPtr, Live> ByTex = new();
+    static readonly Dictionary<IntPtr, Bare> Bares = new();
+
+    public static bool ShakeSnow(Transform fir, List<Renderer> renderers)
+    {
+        if (Shown != SeasonKind.Winter || renderers.Count == 0) return false;
+        float now = Time.time;
+        if (Bares.TryGetValue(fir.Pointer, out var had))
+        {
+            // Shaken again before the snow came back: what had built up falls too.
+            bool some = had.K > 0.25f;
+            had.K = 0f; had.Back = now + 8f + UnityEngine.Random.value * 6f; had.Next = 0f;
+            return some;
+        }
+        Live shared = null;
+        foreach (var r in renderers)
+        {
+            if (r == null) continue;
+            Block.Clear();
+            r.GetPropertyBlock(Block);
+            var tex = Block.GetTexture(Palette);
+            if (tex != null && ByTex.TryGetValue(tex.Pointer, out shared)) break;
+        }
+        if (shared == null || shared.Kind is not (Kind.Firs or Kind.SnowFirs)) return false;
+        var b = new Bare { R = renderers, Shared = shared, Back = now + 8f + UnityEngine.Random.value * 6f };
+        b.From = Paint(shared.Base, Tuning.Looks.For(Shown), shared.Kind, ShownTurn, Shown, bare: true);
+        // Only the branches lose their snow: palette cells the model uses just at its foot (the patch of ground it
+        // stands on) keep the shared winter colour.
+        var branches = BranchCells(renderers);
+        if (!_toldCells) { _toldCells = true; Plugin.L.LogInfo($"Shaken fir: {(branches == null ? "model not readable, whole palette" : branches.Count + " palette cells on its branches")}."); }
+        if (branches != null)
+            for (int i = 0; i < b.From.Length && i < shared.Now.Length; i++)
+                if (!branches.Contains(i)) b.From[i] = shared.Now[i];
+        b.Now = (Color[])b.From.Clone();
+        b.Tex = new Texture2D(shared.Tex.width, shared.Tex.height, TextureFormat.RGBA32, false, false) { filterMode = shared.Tex.filterMode, wrapMode = shared.Tex.wrapMode, name = "seasons-shaken-fir" };
+        b.Tex.hideFlags = HideFlags.HideAndDontSave;
+        b.Tex.SetPixels(b.Now);
+        b.Tex.Apply(false);
+        Ours.Add(b.Tex.Pointer);
+        Assign(b.R, b.Tex);
+        Bares[fir.Pointer] = b;
+        return true;
+    }
+
+    static readonly Dictionary<IntPtr, HashSet<int>> CellsOfMesh = new();
+    static bool _toldCells;
+
+    static HashSet<int> BranchCells(List<Renderer> renderers)
+    {
+        HashSet<int> all = null;
+        foreach (var r in renderers)
+        {
+            var mf = r == null ? null : r.GetComponent<MeshFilter>();
+            var mesh = mf == null ? null : mf.sharedMesh;
+            if (mesh == null) continue;
+            if (!CellsOfMesh.TryGetValue(mesh.Pointer, out var cells))
+            {
+                cells = null;
+                if (mesh.isReadable)
+                {
+                    var v = mesh.vertices;
+                    var uv = mesh.uv;
+                    if (v != null && uv != null && uv.Length == v.Length && v.Length > 0)
+                    {
+                        float lo = float.MaxValue, hi = float.MinValue;
+                        for (int i = 0; i < v.Length; i++) { float y = v[i].y; if (y < lo) lo = y; if (y > hi) hi = y; }
+                        float foot = lo + (hi - lo) * 0.06f;
+                        cells = new HashSet<int>();
+                        for (int i = 0; i < v.Length; i++)
+                        {
+                            if (v[i].y <= foot) continue;
+                            int x = Mathf.Clamp((int)(uv[i].x * 8f), 0, 7), y = Mathf.Clamp((int)(uv[i].y * 8f), 0, 7);
+                            cells.Add(x + y * 8);
+                        }
+                    }
+                }
+                CellsOfMesh[mesh.Pointer] = cells;
+            }
+            if (cells == null) return null;
+            (all ??= new HashSet<int>()).UnionWith(cells);
+        }
+        return all;
+    }
+
+    static void Assign(List<Renderer> renderers, Texture tex)
+    {
+        foreach (var r in renderers)
+        {
+            if (r == null) continue;
+            Block.Clear();
+            r.GetPropertyBlock(Block);
+            Block.SetTexture(Palette, tex);
+            r.SetPropertyBlock(Block);
+        }
+    }
+
+    static void BareFrame(float t, float dt)
+    {
+        if (Bares.Count == 0) return;
+        List<IntPtr> done = null;
+        float snowing = Fall.SnowIntensity;
+        foreach (var pair in Bares)
+        {
+            var b = pair.Value;
+            if (Shown != SeasonKind.Winter) b.K = 1f;
+            else if (t > b.Back) b.K = Mathf.Min(1f, b.K + dt * (0.012f + 0.04f * snowing));
+            if (b.K >= 1f)
+            {
+                Assign(b.R, b.Shared.Tex);
+                Ours.Remove(b.Tex.Pointer);
+                Object.Destroy(b.Tex);
+                (done ??= new List<IntPtr>()).Add(pair.Key);
+                continue;
+            }
+            if (t < b.Next || b.K <= 0f) continue;
+            b.Next = t + 0.1f;
+            var to = b.Shared.Now;
+            for (int i = 0; i < b.Now.Length && i < to.Length; i++)
+            {
+                Color a = b.From[i], c = to[i], n = default;
+                n.r = a.r + (c.r - a.r) * b.K; n.g = a.g + (c.g - a.g) * b.K; n.b = a.b + (c.b - a.b) * b.K; n.a = c.a;
+                b.Now[i] = n;
+            }
+            b.Tex.SetPixels(b.Now);
+            b.Tex.Apply(false);
+        }
+        if (done != null) foreach (var k in done) Bares.Remove(k);
     }
 
     static void Target(Live live, SeasonKind s, int ti)
@@ -324,7 +467,7 @@ internal static class Looks
 
     // Greens follow the season. On snow islands (Vikings) the snow itself thaws to tundra; the snow on Viking roofs
     // gives way to grey slate outside winter.
-    static Color[] Paint(Color[] source, SeasonLook l, Kind kind, int ti, SeasonKind season)
+    static Color[] Paint(Color[] source, SeasonLook l, Kind kind, int ti, SeasonKind season, bool bare = false)
     {
         float groundMelt = l.MeltByTurn != null && l.MeltByTurn.Length == 3 ? l.MeltByTurn[ti] : l.Melt;
         var pixels = (Color[])source.Clone();
@@ -347,7 +490,7 @@ internal static class Looks
             }
             else if (snowIsland && white)
             {
-                float melt = conifer ? l.TreeMelt : groundMelt;
+                float melt = conifer ? (bare ? 1f : l.TreeMelt) : groundMelt;
                 if (melt <= 0) continue;
                 var to = (conifer ? needles : tundra) * (val / 0.9f);
                 n = Color.Lerp(c, to, melt);
@@ -359,7 +502,7 @@ internal static class Looks
                 if (conifer)
                 {
                     n = Color.HSVToRGB(hue, Mathf.Clamp01(sat * l.ConiferSaturation), Mathf.Clamp01(val * l.ConiferBrightness));
-                    if (l.SnowDark > 0) n = Color.Lerp(n, snow * Mathf.Lerp(0.82f, 1f, val), l.SnowDark);
+                    if (l.SnowDark > 0 && !bare) n = Color.Lerp(n, snow * Mathf.Lerp(0.82f, 1f, val), l.SnowDark);
                 }
                 else
                 {
@@ -547,26 +690,44 @@ public sealed class Driver : MonoBehaviour
     float _next;
     public static int Frames;
     public static float Seconds, Worst;
+    // Time spent in each part of the mod since the last report (test command "fps").
+    public static readonly long[] Spent = new long[8];
+    public static readonly string[] Parts = { "view", "looks", "trees", "fall", "litter", "drifts", "tick", "people" };
+    static long _mark;
+    static void Lap(int part) { long now = System.Diagnostics.Stopwatch.GetTimestamp(); Spent[part] += now - _mark; _mark = now; }
+    public static string Report()
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < Spent.Length; i++)
+            sb.Append($"{Parts[i]} {Spent[i] * 1000.0 / System.Diagnostics.Stopwatch.Frequency / Math.Max(Frames, 1):0.00} ");
+        return sb.ToString().TrimEnd();
+    }
     void Update()
     {
         float dt = Time.deltaTime, t = Time.time;
         Frames++; Seconds += Time.unscaledDeltaTime; Worst = Math.Max(Worst, Time.unscaledDeltaTime);
+        _mark = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             View.Update();
             Wind.Update(t);
+            Lap(0);
             if (Looks.InMatch)
             {
-                Looks.Frame(t);
-                Trees.Frame(dt, t);
-                Fall.Frame(dt, t, Looks.Shown, Tuning.Looks.For(Looks.Shown));
-                Litter.Frame(t);
+                Looks.Frame(t, dt); Lap(1);
+                Trees.Frame(dt, t); Lap(2);
+                Fall.Frame(dt, t, Looks.Shown, Tuning.Looks.For(Looks.Shown)); Lap(3);
+                Litter.Frame(t); Lap(4);
+                Drifts.Frame(dt, t); Lap(5);
+                Villagers.Frame(dt, t); Lap(7);
             }
         }
         catch (Exception e) { Plugin.Report("frame", e); }
         try { Updater.Frame(); } catch (Exception e) { Plugin.Report("update message", e); }
         if (Time.unscaledTime < _next) return;
         _next = Time.unscaledTime + 0.5f;
+        _mark = System.Diagnostics.Stopwatch.GetTimestamp();
         try { Looks.Tick(); } catch (Exception e) { Plugin.Report("tick", e); }
+        Lap(6);
     }
 }

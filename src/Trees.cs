@@ -476,6 +476,7 @@ internal static class Trees
         public bool Moved;
         public float ShakeT = 99f, Amp, NextTouch;
         public Vector3 Axis;
+        public List<Renderer> Renderers;
     }
 
     static readonly Dictionary<IntPtr, Tree> All = new();
@@ -493,9 +494,21 @@ internal static class Trees
     static bool _haveGround, _noMouse, _haveMouse;
     static Vector2 _lastMouse;
     static float _lastGroundT;
+    // Where the cursor meets the ground, how fast it went and when (for villagers who step out of its way).
+    public static Vector3 CursorGround => _lastGround;
+    public static float CursorSpeed { get; private set; }
+    public static float CursorT => _lastGroundT;
     static float Rnd => (float)R.NextDouble();
 
     public static int Count => List.Count;
+
+    // Where trees stand on one island (for snowdrifts in their lee).
+    public static IEnumerable<Vector3> Standing(IslandGrid g)
+    {
+        var key = g.Pointer;
+        foreach (var t in List) if (t.Active && Ground.At(t.Base)?.Pointer == key) yield return t.Base;
+        foreach (var f in Firs.Values) if (Ground.At(f.Base)?.Pointer == key) yield return f.Base;
+    }
     public static int Touches, Kicked;
 
     public static Style? StyleOf(IslandGrid g)
@@ -740,6 +753,7 @@ internal static class Trees
         _lastGround = ground; _haveGround = true; _lastGroundT = t;
         var dir = moving ? new Vector3(moved.x, 0f, moved.z).normalized : Vector3.zero;
         float speed = moving ? Mathf.Clamp(moved.magnitude / Mathf.Max(since, 0.005f), 0f, 30f) : 0f;
+        CursorSpeed = speed;
 
         object best = null;
         float bestScore = 1f;
@@ -761,8 +775,35 @@ internal static class Trees
         }
         if (best != null && best != _hover && moving) { Touch(best, dir, speed, t); Touches++; }
         _hover = best;
+        if (moving) Drifts.Brush(new Vector3(ground.x, 0f, ground.z), dir, speed);
         if (moving && speed > 1.5f && Fall.Particles)
             Kicked += Litter.Kick(new Vector3(ground.x, 0f, ground.z), 0.22f + Mathf.Min(speed, 12f) * 0.01f, dir * Mathf.Min(speed * 0.12f, 1.6f));
+    }
+
+    // Test commands: a fir to look at, and the cursor knocking into every fir near a point.
+    static int _firPick;
+    public static bool SomeFir(out Vector3 at)
+    {
+        at = default;
+        var list = new List<Fir>(Firs.Values);
+        if (list.Count == 0) return false;
+        at = list[(_firPick++ * 7919) % list.Count].Base;
+        return true;
+    }
+
+    public static void TestShake(Vector3 around, float radius)
+    {
+        int n = 0;
+        var dir = new Vector3(1f, 0f, 0.3f).normalized;
+        foreach (var f in Firs.Values)
+        {
+            var d = f.Base - around; d.y = 0f;
+            if (d.sqrMagnitude > radius * radius) continue;
+            f.NextTouch = 0f;
+            Touch(f, dir, 6f, Time.time);
+            n++;
+        }
+        Plugin.L.LogInfo($"Shook {n} firs near ({around.x:0.00}, {around.z:0.00}).");
     }
 
     static void Touch(object what, Vector3 dir, float speed, float t)
@@ -775,12 +816,18 @@ internal static class Trees
             fir.NextTouch = Time.time + 0.6f;
             if (!fir.Moved) { fir.Rest = fir.T.localRotation; fir.Moved = true; }
             fir.ShakeT = 0f; fir.Amp = amp * 0.7f; fir.Axis = axis;
-            if (Shown == SeasonKind.Winter && Fall.Particles)
-                for (int i = 0; i < 14; i++)
-                {
-                    var p = fir.Base + new Vector3((Rnd - 0.5f) * 0.7f, 0.6f + Rnd * 1.2f, (Rnd - 0.5f) * 0.7f);
-                    Fall.Flake(p, dir * 0.4f + Rand.InSphere() * 0.3f, 0.03f);
-                }
+            if (Shown != SeasonKind.Winter) return;
+            if (fir.Renderers == null) { fir.Renderers = new List<Renderer>(); foreach (var r in fir.T.GetComponentsInChildren<MeshRenderer>(true)) fir.Renderers.Add(r); }
+            // The snow on its branches comes down in one go; a fir shaken bare only lets go of a few flakes.
+            bool snowy = Looks.ShakeSnow(fir.T, fir.Renderers);
+            if (!Fall.Particles) return;
+            int flakes = snowy ? 45 : 8;
+            for (int i = 0; i < flakes; i++)
+            {
+                float h = Rnd;
+                var p = fir.Base + new Vector3((Rnd - 0.5f) * (1f - h * 0.6f), 0.4f + h * 1.4f, (Rnd - 0.5f) * (1f - h * 0.6f));
+                Fall.Flake(p, dir * (0.3f + Rnd * 0.4f) + Rand.InSphere() * 0.35f + Vector3.up * 0.2f, snowy ? 0.035f + Rnd * 0.035f : 0.03f);
+            }
             return;
         }
         var tree = (Tree)what;

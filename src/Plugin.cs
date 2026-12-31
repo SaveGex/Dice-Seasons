@@ -13,9 +13,9 @@ namespace Seasons;
 [BepInDependency("DiceModders.ModCore")]
 public sealed class Plugin : BasePlugin
 {
-    public const string Id = "dicekingdoms.seasons", Number = "0.3.0";
+    public const string Id = "dicekingdoms.seasons", Number = "0.4.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, DumpOnStart, Particles, SeasonalTrees, Mouse, Thaw, Roofs, AutoUpdate;
+    internal static ConfigEntry<bool> TestCommands, DumpOnStart, Particles, SeasonalTrees, Mouse, Thaw, Roofs, Drifts, Villagers, AutoUpdate;
     static readonly HashSet<string> Reported = new();
 
     public override void Load()
@@ -30,6 +30,8 @@ public sealed class Plugin : BasePlugin
         Mouse = Config.Bind("Looks", "MouseInTrees", true, "Trees shake and drop leaves, petals or snow when the mouse brushes through them; the mouse pushes fallen leaves.");
         Thaw = Config.Bind("Looks", "ThawSnowIslands", true, "Snow islands (Vikings) thaw to tundra in spring and summer and freeze again for winter.");
         Roofs = Config.Bind("Looks", "SlateRoofs", true, "Viking buildings lose the snow on their roofs outside winter: grey slate in spring, summer and autumn.");
+        Drifts = Config.Bind("Looks", "Snowdrifts", true, "Snowdrifts pile up through the winter behind trees, rocks and houses; the mouse breaks them, new buildings clear them, spring melts them. Looks only.");
+        Villagers = Config.Bind("Life", "Villagers", true, "While you build, villagers rake fallen leaves into heaps in autumn and shovel snow away from their cottages in winter; they tread paths in the snow and step out of the way of a fast cursor. Looks only.");
         AutoUpdate = Config.Bind("Updates", "AutoUpdate", true, "Looks for a newer version on GitHub when the game starts and puts it in place for the next start.");
         Fall.Particles = Particles.Value; Trees.Enabled = SeasonalTrees.Value; Trees.Mouse = Mouse.Value;
         if (!on.IsOn) { Log.LogInfo("Switched off in the config."); return; }
