@@ -53,7 +53,7 @@ internal static class Commands
                 case "emission": Probe.Emission(); break;
                 case "particles": Fall.Particles = arg != "off"; if (!Fall.Particles) Fall.KillAll(); break;
                 case "fps":
-                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, drifts {Drifts.Count}, broken {Drifts.Broken}, villagers {Villagers.Count} raked {Villagers.Raked} shovelled {Villagers.Shovelled}, touched {Trees.Touches}, kicked {Trees.Kicked}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}; ms per frame: {Driver.Report()}");
+                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, drifts {Drifts.Count}, broken {Drifts.Broken}, villagers {Villagers.Count} raked {Villagers.Raked} shovelled {Villagers.Shovelled}, touched {Trees.Touches}, kicked {Trees.Kicked}, twister {(Gale.On ? "on" : "off")} seen {Gale.Seen} lifted {Gale.Lifted} shaken {Gale.Shaken}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}; ms per frame: {Driver.Report()}");
                     Driver.Frames = 0; Driver.Seconds = 0; Driver.Worst = 0; Array.Clear(Driver.Spent, 0, Driver.Spent.Length);
                     break;
                 case "litter": Litter.Keep = arg == "keep"; Plugin.L.LogInfo("Fallen leaves " + (Litter.Keep ? "stay (test)" : "follow the seasons")); break;

@@ -736,6 +736,38 @@ internal static class Drifts
         return removed;
     }
 
+    // A twister's foot: the snow within r of it blown up and away in a swirl of powder.
+    public static void Blast(Vector3 at, float r, float strength)
+    {
+        if (Pieces.Count == 0 || strength <= 0f) return;
+        float removed = 0f;
+        int x0 = Mathf.FloorToInt((at.x - r) / Cell), x1 = Mathf.CeilToInt((at.x + r) / Cell);
+        int z0 = Mathf.FloorToInt((at.z - r) / Cell), z1 = Mathf.CeilToInt((at.z + r) / Cell);
+        for (int iz = z0; iz <= z1; iz++)
+            for (int ix = x0; ix <= x1; ix++)
+            {
+                float dx = ix * Cell - at.x, dz = iz * Cell - at.z, e = (dx * dx + dz * dz) / (r * r);
+                if (e >= 1f) continue;
+                var p = At(ix, iz, false, out int i);
+                if (p is null) continue;
+                float shows = Shows(p, i);
+                if (shows <= 0.002f) continue;
+                float take = shows * strength * (1f - e);
+                p.D[i] -= take;
+                removed += take;
+                p.Settling = true;
+                Changed(p, i);
+            }
+        if (removed < 0.002f || !Fall.Particles || !View.Visible(at, 2f)) return;
+        int n = Mathf.Min(25, (int)(removed * 4f) + 3);
+        for (int s = 0; s < n; s++)
+        {
+            float a = Rnd * Mathf.PI * 2f, d = Mathf.Sqrt(Rnd) * r;
+            var q = at + new Vector3(Mathf.Cos(a) * d, 0.05f, Mathf.Sin(a) * d);
+            Fall.Flake(q, new Vector3(-Mathf.Sin(a), 0f, Mathf.Cos(a)) * (1.5f + Rnd) + Vector3.up * (1f + Rnd * 1.5f), 0.03f + Rnd * 0.03f);
+        }
+    }
+
     // Feet in the snow: where a villager walks the snow is trodden down into a path.
     public static void Tread(Vector3 at)
     {

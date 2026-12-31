@@ -86,6 +86,7 @@ internal static class Looks
         Plugin.Try("litter", Litter.Clear);
         Plugin.Try("drifts", Drifts.Clear);
         Plugin.Try("villagers", Villagers.Clear);
+        Plugin.Try("clothes", Clothes.Clear);
         Plugin.Try("fall", Fall.Clear);
         if (_label != null) Object.Destroy(_label.gameObject);
         _label = null;
@@ -711,6 +712,7 @@ public sealed class Driver : MonoBehaviour
         {
             View.Update();
             Wind.Update(t);
+            Gale.Wind_(t);
             Lap(0);
             if (Looks.InMatch)
             {
@@ -719,7 +721,9 @@ public sealed class Driver : MonoBehaviour
                 Fall.Frame(dt, t, Looks.Shown, Tuning.Looks.For(Looks.Shown)); Lap(3);
                 Litter.Frame(t); Lap(4);
                 Drifts.Frame(dt, t); Lap(5);
-                Villagers.Frame(dt, t); Lap(7);
+                Villagers.Frame(dt, t);
+                Clothes.Frame(t);
+                Gale.Frame(dt, t); Lap(7);
             }
         }
         catch (Exception e) { Plugin.Report("frame", e); }

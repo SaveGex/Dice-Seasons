@@ -8,8 +8,9 @@ namespace Seasons;
 
 // The game's villagers (one at each cottage) wander about by themselves. This gives them work in the seasons: in
 // autumn they rake fallen leaves into heaps by their house, in winter they shovel snow off the ground around it and
-// tread paths through the drifts, and they step out of the way of a cursor sweeping past fast. The game keeps walking
-// them; we only hand them a place to go, when to stay, and when to run.
+// tread paths through the drifts, and they step out of the way of a cursor sweeping past fast. They work with what they
+// already carry (the game's own swing of their tool, slowed into strokes). The game keeps walking them; we only hand
+// them a place to go, when to stay, and when to run.
 internal static class Villagers
 {
     enum Job { Free, Going, Raking, Digging, Fleeing }
@@ -22,7 +23,7 @@ internal static class Villagers
         public Vector3 Home, Heap, Target, Last;
         public Unity.Mathematics.float2 Step;   // our target as the game's path has it
         public Job Job;
-        public float Until, NextThink, NextScare, NextLook, Phase;
+        public float Until, NextThink, NextScare, NextLook, Phase, NextStroke;
         public bool Leaning;
     }
 
@@ -32,6 +33,8 @@ internal static class Villagers
     static float Rnd => (float)R.NextDouble();
     static float _nextScan;
     public static int Count => Men.Count;
+    public static IEnumerable<InhabitantVisual> All { get { foreach (var m in Men.Values) if (m.Iv != null) yield return m.Iv; } }
+    static readonly int Attack = Animator.StringToHash("attack"), AttackSpeed = Animator.StringToHash("attack-speed");
     public static int Raked, Shovelled;
 
     public static void Clear()
@@ -79,14 +82,22 @@ internal static class Villagers
         foreach (var m in Men.Values)
         {
             if (m.Iv == null) continue;
-            // Raking and digging: the body sways back and forth over the work.
+            // Raking and digging: bent over the work, a stroke of the tool they carry every second or so (the game's own
+            // swing, slowed down), the body dipping into each stroke.
             if (m.Job is Job.Raking or Job.Digging)
             {
                 if (m.Body != null && View.Visible(m.Last, 0.5f))
                 {
-                    float speed = m.Job == Job.Digging ? 7f : 5.5f, amp = m.Job == Job.Digging ? 22f : 14f;
-                    float s = Mathf.Sin((t + m.Phase) * speed);
-                    m.Body.localRotation = m.BodyRest * Quaternion.Euler(Mathf.Max(0f, s) * amp + 4f, 0f, 0f);
+                    var an = m.Iv.animator;
+                    if (an != null && t > m.NextStroke)
+                    {
+                        m.NextStroke = t + (m.Job == Job.Digging ? 1.05f : 0.85f) + Rnd * 0.25f;
+                        an.SetFloat(AttackSpeed, m.Job == Job.Digging ? 0.5f : 0.6f);
+                        an.SetTrigger(Attack);
+                    }
+                    float since = (m.NextStroke - t);
+                    float dip = Mathf.Clamp01(1f - since) * Mathf.Clamp01(since * 3f);
+                    m.Body.localRotation = m.BodyRest * Quaternion.Euler(8f + dip * (m.Job == Job.Digging ? 12f : 7f), 0f, 0f);
                     m.Leaning = true;
                 }
             }
@@ -146,7 +157,8 @@ internal static class Villagers
                 if (m.Job == Job.Going && there)
                 {
                     m.Job = season == SeasonKind.Winter ? Job.Digging : Job.Raking;
-                    m.Until = t + 2.5f + Rnd * 2f;
+                    m.Until = t + 3.5f + Rnd * 2.5f;
+                    m.NextStroke = t + 0.2f;
                     Stay(m, m.Until - t + 0.5f);
                     // Face the heap while working, so the sway reads as a rake pulling toward it.
                     break;
@@ -156,14 +168,14 @@ internal static class Villagers
             }
             case Job.Raking:
             {
-                if (t > m.Until || GameTookOver(m)) { m.Job = Job.Free; m.NextLook = t + 0.5f; break; }
-                int n = Litter.Rake(pos + Forward(m) * 0.15f, 0.32f, 2, m.Heap);
+                if (t > m.Until || GameTookOver(m)) { m.Job = Job.Free; m.NextLook = t + 0.3f; break; }
+                int n = Litter.Rake(pos + Forward(m) * 0.15f, 0.36f, 3, m.Heap);
                 Raked += n;
                 break;
             }
             case Job.Digging:
             {
-                if (t > m.Until || GameTookOver(m)) { m.Job = Job.Free; m.NextLook = t + 0.5f; break; }
+                if (t > m.Until || GameTookOver(m)) { m.Job = Job.Free; m.NextLook = t + 0.3f; break; }
                 var away = pos - m.Home; away.y = 0f;
                 var side = away.sqrMagnitude > 0.01f ? away.normalized : Forward(m);
                 if (Drifts.Dig(pos + Forward(m) * 0.18f, pos + side * 0.55f + Forward(m) * 0.1f) > 0f) Shovelled++;
@@ -172,17 +184,17 @@ internal static class Villagers
             case Job.Free:
             {
                 if (t < m.NextLook) break;
-                m.NextLook = t + 1.5f + Rnd * 2f;
+                m.NextLook = t + 0.8f + Rnd * 1.2f;
                 // Only while you build, when the game just has them stroll about (at the harvest it sends them to the
                 // fields, in combat to the castle), and near home; and not always: now and then they just stroll.
                 if (DiceModders.ModCore.ModCore.Match.Phase != DiceModders.ModCore.MatchPhase.Build) break;
                 var fromHome = pos - m.Home; fromHome.y = 0f;
-                if (fromHome.sqrMagnitude > 9f * 9f) break;
-                if (Rnd < 0.25f) break;
+                if (fromHome.sqrMagnitude > 10f * 10f) break;
+                if (Rnd < 0.08f) break;
                 Vector3 work;
                 bool found = season == SeasonKind.Winter
-                    ? Drifts.NearestDeep(m.Home, 3.5f, out work)
-                    : Litter.Nearest(m.Home, 8f, out work);
+                    ? Drifts.NearestDeep(m.Home, 5f, out work)
+                    : Litter.Nearest(m.Home, 10f, out work);
                 if (!found) break;
                 // Leaves go onto a heap beside the work (the nearest heap there, if one is already started).
                 if (season != SeasonKind.Winter && (m.Heap - work).sqrMagnitude > 1.2f * 1.2f)
@@ -218,7 +230,14 @@ internal static class Villagers
         {
             if (m.Iv == null) continue;
             var p = m.T.position;
-            Plugin.L.LogInfo($"Villager at ({p.x:0.00}, {p.z:0.00}) home ({m.Home.x:0.00}, {m.Home.z:0.00}): {m.Job}, path {m.Iv.path?.Count}, sleep {m.Iv.sleepUntil - Time.time:0.0} s, run {m.Iv.run}");
+            string anim = "";
+            var an = m.Iv.animator;
+            if (an != null && an.isActiveAndEnabled)
+            {
+                var st = an.GetCurrentAnimatorStateInfo(0);
+                anim = $", animation {(st.IsName("attack") ? "attack" : st.IsName("idle") ? "idle" : st.IsName("walk") ? "walk" : st.IsName("run") ? "run" : st.shortNameHash.ToString())} {st.normalizedTime % 1f:0.00}";
+            }
+            Plugin.L.LogInfo($"Villager at ({p.x:0.00}, {p.z:0.00}) home ({m.Home.x:0.00}, {m.Home.z:0.00}): {m.Job}, path {m.Iv.path?.Count}, sleep {m.Iv.sleepUntil - Time.time:0.0} s, run {m.Iv.run}{anim}");
         }
     }
 

@@ -216,14 +216,14 @@ internal static class Fall
                 if (p.Kind == Bit.Flake)
                 {
                     var eddy = Wind.Eddy(p.Pos, t) * 0.45f;
-                    target = w * 0.9f + eddy + new Vector3(p.Swing.x, 0f, p.Swing.y) * (s * 0.12f) + Vector3.down * p.Sink;
+                    target = w * 0.9f + eddy + new Vector3(p.Swing.x, 0f, p.Swing.y) * (s * 0.12f) + Vector3.down * p.Sink + Gale.Swirl(p.Pos);
                 }
                 else
                 {
                     // A falling leaf swings like a pendulum and sinks faster while edge-on.
                     var eddy = Wind.Eddy(p.Pos, t) * (p.Kind == Bit.Petal ? 0.55f : 0.4f);
                     float sink = p.Sink * (0.5f + 0.8f * Mathf.Abs(Mathf.Cos(ph)));
-                    target = w * 0.85f + eddy + new Vector3(p.Swing.x, 0f, p.Swing.y) * (s * 0.5f) + Vector3.down * sink;
+                    target = w * 0.85f + eddy + new Vector3(p.Swing.x, 0f, p.Swing.y) * (s * 0.5f) + Vector3.down * sink + Gale.Swirl(p.Pos);
                 }
                 p.Vel = Vector3.Lerp(p.Vel, target, blend);
                 p.Pos += p.Vel * dt;

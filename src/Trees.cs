@@ -791,6 +791,29 @@ internal static class Trees
         return true;
     }
 
+    // A twister passing: the trees and firs within radius are shaken, swung round its turning (each now and then).
+    public static int Gale(Vector3 at, float radius, float power)
+    {
+        float t = Time.time, r2 = radius * radius, speed = 5f + 7f * power;
+        int n = 0;
+        foreach (var f in Firs.Values)
+        {
+            var d = f.Base - at; d.y = 0f;
+            if (d.sqrMagnitude > r2 || t < f.NextTouch) continue;
+            Touch(f, new Vector3(-d.z, 0f, d.x).normalized, speed, t);
+            n++;
+        }
+        foreach (var tree in List)
+        {
+            if (!tree.Active) continue;
+            var d = tree.Base - at; d.y = 0f;
+            if (d.sqrMagnitude > r2 || t < tree.NextTouch) continue;
+            Touch(tree, new Vector3(-d.z, 0f, d.x).normalized, speed, t);
+            n++;
+        }
+        return n;
+    }
+
     public static void TestShake(Vector3 around, float radius)
     {
         int n = 0;
