@@ -792,6 +792,21 @@ internal static class Trees
     }
 
     // A twister passing: the trees and firs within radius are shaken, swung round its turning (each now and then).
+    public static bool FirNear(Vector3 at, out Vector3 fir)
+    {
+        fir = at; float best = 1e9f;
+        foreach (var f in Firs.Values) { var d = f.Base - at; d.y = 0f; if (d.sqrMagnitude < best) { best = d.sqrMagnitude; fir = f.Base; } }
+        return best < 1e8f;
+    }
+
+    public static string Nearest(Vector3 at)
+    {
+        float fb = 1e9f, tb = 1e9f; int fa = 0, ta = 0;
+        foreach (var f in Firs.Values) { var d = f.Base - at; d.y = 0f; fb = Mathf.Min(fb, d.magnitude); fa++; }
+        foreach (var tree in List) { if (!tree.Active) continue; var d = tree.Base - at; d.y = 0f; tb = Mathf.Min(tb, d.magnitude); ta++; }
+        return $"fir {fb:0.0} of {fa}, tree {tb:0.0} of {ta}";
+    }
+
     public static int Gale(Vector3 at, float radius, float power)
     {
         float t = Time.time, r2 = radius * radius, speed = 5f + 7f * power;

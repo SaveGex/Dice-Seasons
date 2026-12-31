@@ -188,4 +188,56 @@ internal static class Probe
         _showcase = root;
         Plugin.L.LogInfo($"Showcase of {n} Viking buildings ({parts} parts recoloured): {string.Join(", ", names)}");
     }
+
+    // Test: one of the game's own disaster tornadoes (its visual) standing at the view.
+    static GameObject _tornado;
+    public static void Tornado(bool on, bool atFir = false)
+    {
+        if (_tornado != null) Object.Destroy(_tornado);
+        _tornado = null;
+        if (!on) return;
+        foreach (var tv in Resources.FindObjectsOfTypeAll<DiceKingdoms.Interface.TornadoVisual>())
+        {
+            if (tv == null || tv.gameObject.scene.IsValid()) continue;
+            var p = View.Focus;
+            if (atFir && Trees.FirNear(p, out var fir)) p = fir;
+            Ground.Height(p, out float y, out _);
+            _tornado = Object.Instantiate(tv.gameObject, new Vector3(p.x, y, p.z), Quaternion.identity);
+            _tornado.name = "seasons-test-tornado";
+            _tornado.SetActive(true);
+            var v = _tornado.GetComponent<DiceKingdoms.Interface.TornadoVisual>();
+            if (v != null) { v.startTime = Time.time; v.duration = 60f; v.dying = false; }
+            Plugin.L.LogInfo($"Test tornado at {p}.");
+            return;
+        }
+        Plugin.L.LogInfo("No tornado prefab found.");
+    }
+
+    // Test: put a fresh Viking building (the game's own, white-roofed) on a Viking island and note the frame.
+    public static void VikingPut()
+    {
+        foreach (var grid in Ground.All)
+        {
+            bool viking;
+            try { viking = grid.island?.Skins?.Civilization == DiceKingdoms.Interface.Civilization.VIKING; } catch (Exception) { continue; }
+            if (!viking) continue;
+            var root = grid.transform.Find("Buildings");
+            if (root == null) continue;
+            foreach (var t in Resources.FindObjectsOfTypeAll<Transform>())
+            {
+                if (t == null || t.parent != null || t.gameObject.scene.IsValid() || !t.name.Contains("Viking")) continue;
+                var visual = t.Find("Visual");
+                if (visual == null) continue;
+                var copy = Object.Instantiate(visual.gameObject, root);
+                foreach (var mb in copy.GetComponentsInChildren<MonoBehaviour>(true)) Object.DestroyImmediate(mb);
+                var p = View.Focus;
+                Ground.Height(p, out float y, out _);
+                copy.transform.position = new Vector3(p.x, y, p.z);
+                copy.name = "seasons-test-" + t.name;
+                Plugin.L.LogInfo($"Put {t.name} on a Viking island at frame {Time.frameCount}.");
+                return;
+            }
+        }
+        Plugin.L.LogInfo("No Viking island.");
+    }
 }

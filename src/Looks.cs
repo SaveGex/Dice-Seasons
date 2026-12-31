@@ -75,6 +75,8 @@ internal static class Looks
     {
         if (!_inMatch) return;
         _inMatch = false;
+        VikingRoots.Clear();
+        _rootsSign = int.MinValue;
         _preview = null;
         _applied = null;
         _labelTurn = -1;
@@ -179,6 +181,7 @@ internal static class Looks
     public static void Frame(float t, float dt)
     {
         BareFrame(t, dt);
+        Plugin.Try("new buildings", WatchBuildings);
         if (_blendLength <= 0f || t > _blendStart + _blendLength + 0.5f) return;
         Blend(t);
     }
@@ -518,14 +521,46 @@ internal static class Looks
         return pixels;
     }
 
-    // Viking buildings carry snow on their roofs all year in the game; outside winter it turns to slate. New buildings
-    // and repainted ones are picked up every two seconds.
+    // Viking buildings carry snow on their roofs all year in the game; outside winter it turns to slate. A building just
+    // put down is seen in the same frame (WatchBuildings), so it never shows the game's white roof first; repainted
+    // ones are picked up every two seconds.
+    static readonly List<Transform> VikingRoots = new();
+    static int _rootsSign = int.MinValue;
+
+    // Cheap, every frame: how many things stand under the Viking islands' buildings (two levels deep). A change means a
+    // building was put down, finished or swapped: look at once.
+    static void WatchBuildings()
+    {
+        if (!Plugin.Roofs.Value || VikingRoots.Count == 0) return;
+        int sign = 17;
+        foreach (var root in VikingRoots)
+        {
+            if (root == null) { _nextBuildings = 0f; return; }
+            int n = root.childCount;
+            sign = sign * 31 + n;
+            for (int i = 0; i < n; i++)
+            {
+                var c = root.GetChild(i);
+                int m = c.childCount;
+                sign = sign * 31 + m;
+                for (int j = 0; j < m; j++) sign = sign * 7 + c.GetChild(j).childCount;
+            }
+        }
+        if (sign == _rootsSign) return;
+        bool first = _rootsSign == int.MinValue;
+        _rootsSign = sign;
+        if (first) return;
+        _nextBuildings = 0f;
+        ScanBuildings();
+    }
+
     static void ScanBuildings()
     {
         if (Time.unscaledTime < _nextBuildings) return;
         _nextBuildings = Time.unscaledTime + 2f;
         if (!Plugin.Roofs.Value) return;
         int fresh = 0;
+        VikingRoots.Clear();
         foreach (var grid in Ground.All)
         {
             bool viking;
@@ -533,6 +568,7 @@ internal static class Looks
             if (!viking) continue;
             var root = grid.transform.Find("Buildings");
             if (root == null) continue;
+            VikingRoots.Add(root);
             foreach (var r in root.GetComponentsInChildren<MeshRenderer>(true))
             {
                 if (r == null) continue;
@@ -550,7 +586,7 @@ internal static class Looks
                 if (Recolour(r, Kind.VikingBuilding, out var source)) { Buildings[r.Pointer] = (r, m.Pointer, source); fresh++; }
             }
         }
-        if (fresh > 0) Plugin.L.LogInfo($"Slate roofs: {fresh} more Viking building parts ({Buildings.Count} in all).");
+        if (fresh > 0) Plugin.L.LogInfo($"Slate roofs: {fresh} more Viking building parts ({Buildings.Count} in all), frame {Time.frameCount}.");
     }
 
     struct Pic
