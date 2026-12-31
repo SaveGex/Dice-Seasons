@@ -53,7 +53,7 @@ internal static class Commands
                 case "emission": Probe.Emission(); break;
                 case "particles": Fall.Particles = arg != "off"; if (!Fall.Particles) Fall.KillAll(); break;
                 case "fps":
-                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, drifts {Drifts.Count}, broken {Drifts.Broken}, villagers {Villagers.Count} raked {Villagers.Raked} shovelled {Villagers.Shovelled}, touched {Trees.Touches}, kicked {Trees.Kicked}, twister {(Gale.On ? "on at " + string.Join("/", Gale.Twisters.ConvertAll(x => $"{x.At.x:0.0},{x.At.z:0.0} r{x.Radius:0.0}")) : "off")} focus {View.Focus.x:0.0},{View.Focus.z:0.0} ({(Gale.On ? Trees.Nearest(Gale.Twisters[0].At) : "")}) seen {Gale.Seen} lifted {Gale.Lifted} shaken {Gale.Shaken}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}; ms per frame: {Driver.Report()}");
+                    Plugin.L.LogInfo($"FPS {Driver.Frames / Math.Max(Driver.Seconds, 0.001f):0.0} (worst frame {Driver.Worst * 1000f:0} ms, {Driver.Frames} frames), trees {Trees.Count}, flying {Fall.Alive}, lying {Litter.Total}, drifts {Drifts.Count}, broken {Drifts.Broken}, villagers {Villagers.Count} raked {Villagers.Raked} shovelled {Villagers.Shovelled}, touched {Trees.Touches}, kicked {Trees.Kicked}, twister {(Gale.On ? "on at " + string.Join("/", Gale.Twisters.ConvertAll(x => $"{x.At.x:0.0},{x.At.z:0.0} r{x.Radius:0.0}")) : "off")} focus {View.Focus.x:0.0},{View.Focus.z:0.0} ({(Gale.On ? Trees.Nearest(Gale.Twisters[0].At) : "")}) seen {Gale.Seen} lifted {Gale.Lifted} shaken {Gale.Shaken} felled {Trees.Broken} bent {Trees.BentNow}, game turn {Season.Turn}, shown turn {Looks.VisualTurn}, phase {DiceModders.ModCore.ModCore.Match.Phase}; ms per frame: {Driver.Report()}");
                     Driver.Frames = 0; Driver.Seconds = 0; Driver.Worst = 0; Array.Clear(Driver.Spent, 0, Driver.Spent.Length);
                     break;
                 case "litter": Litter.Keep = arg == "keep"; Plugin.L.LogInfo("Fallen leaves " + (Litter.Keep ? "stay (test)" : "follow the seasons")); break;
@@ -85,6 +85,7 @@ internal static class Commands
                     Vector3 at; float radius;
                     if (a.Length > 0 && a[0] == "snow") { if (!Drifts.Deepest(out at)) break; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
                     else if (a.Length > 0 && a[0] == "villager") { if (!Villagers.Some(out at)) break; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
+                    else if (a.Length > 0 && a[0] == "oak") { if (!Trees.SomeOak(out at)) break; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
                     else if (a.Length > 0 && a[0] == "fir") { if (!Trees.SomeFir(out at)) break; _firAt = at; radius = a.Length > 1 ? float.Parse(a[1], inv) : 2.5f; }
                     // The game's camera breaks below about this (its pitch curve has nothing for lower heights).
                     else { at = new Vector3(float.Parse(a[0], inv), 0f, float.Parse(a[1], inv)); radius = a.Length > 2 ? float.Parse(a[2], inv) : 3f; }

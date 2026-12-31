@@ -43,6 +43,9 @@ internal sealed class Tree
     public bool Blossom; public float Early, SwayPhase, StartAt, Flurry;
     public float ShakeT = 99f, ShakeAmp, NextTouch;
     public Vector3 ShakeAxis = Vector3.right;
+    // A twister: how far it bends the tree (degrees) and which way, and a tree it broke lying on its side (0..1).
+    public float Bend, Down;
+    public Vector3 BendAxis = Vector3.right, FallAxis = Vector3.right;
     public bool TrunkDirty, Winter;
     public bool CrownDirty => ShapeDirty || ColourDirty;
     public int SeededTurn = -1;
@@ -477,6 +480,8 @@ internal static class Trees
         public float ShakeT = 99f, Amp, NextTouch;
         public Vector3 Axis;
         public List<Renderer> Renderers;
+        public float Bend, Down;
+        public Vector3 BendAxis = Vector3.right, FallAxis = Vector3.right;
     }
 
     static readonly Dictionary<IntPtr, Tree> All = new();
@@ -717,18 +722,144 @@ internal static class Trees
             tree.ShakeT += dt;
             shake = tree.ShakeAmp * Mathf.Exp(-tree.ShakeT * 3.2f) * Mathf.Sin(tree.ShakeT * 15f);
         }
-        tree.RootT.rotation = Quaternion.AngleAxis(lean * 0.3f, axis) * Quaternion.AngleAxis(shake, tree.ShakeAxis) * tree.Yaw;
+        if (tree.Down > 0f)
+        {
+            // Broken: down on its side, the crown still stirring a little.
+            tree.RootT.rotation = Quaternion.AngleAxis(FallAngle(tree.Down), tree.FallAxis) * tree.Yaw;
+            tree.Crown.localRotation = Quaternion.AngleAxis(lean * 0.2f, Quaternion.Inverse(tree.Yaw) * axis);
+            return;
+        }
+        tree.RootT.rotation = Quaternion.AngleAxis(tree.Bend * 0.55f, tree.BendAxis) * Quaternion.AngleAxis(lean * 0.3f, axis) * Quaternion.AngleAxis(shake, tree.ShakeAxis) * tree.Yaw;
         var local = Quaternion.Inverse(tree.Yaw) * axis;
         var localShake = Quaternion.Inverse(tree.Yaw) * tree.ShakeAxis;
-        tree.Crown.localRotation = Quaternion.AngleAxis(lean * 0.7f, local) * Quaternion.AngleAxis(shake * 0.8f, localShake);
+        var localBend = Quaternion.Inverse(tree.Yaw) * tree.BendAxis;
+        tree.Crown.localRotation = Quaternion.AngleAxis(tree.Bend * 0.45f, localBend) * Quaternion.AngleAxis(lean * 0.7f, local) * Quaternion.AngleAxis(shake * 0.8f, localShake);
     }
 
     static void ShakeFir(Fir f, float dt)
     {
-        if (f.ShakeT >= 2f || f.T == null) return;
-        f.ShakeT += dt;
-        float a = f.Amp * Mathf.Exp(-f.ShakeT * 3.2f) * Mathf.Sin(f.ShakeT * 15f);
-        f.T.localRotation = f.ShakeT >= 2f ? f.Rest : Quaternion.AngleAxis(a, f.Axis) * f.Rest;
+        if (f.T == null) return;
+        bool twisted = f.Bend > 0.01f || f.Down > 0f;
+        if (f.ShakeT >= 2f && !twisted) return;
+        float a = 0f;
+        if (f.ShakeT < 2f)
+        {
+            f.ShakeT += dt;
+            a = f.Amp * Mathf.Exp(-f.ShakeT * 3.2f) * Mathf.Sin(f.ShakeT * 15f);
+        }
+        if (f.Down > 0f) { f.T.localRotation = Quaternion.AngleAxis(FallAngle(f.Down), f.FallAxis) * f.Rest; return; }
+        f.T.localRotation = Quaternion.AngleAxis(f.Bend, f.BendAxis) * Quaternion.AngleAxis(a, f.Axis) * f.Rest;
+    }
+
+    // ---- twisters: bending trees, and breaking those right in their path ----
+
+    public static int Broken, BentNow;
+    static int _fallTurn = -1;
+    static bool _anyTwisted;
+    static float FallAngle(float fall) => 84f * fall * fall;
+
+    // How hard the twisters pull at a point (0..1), which way the top is flung (as a rotation axis), and whether it is
+    // close enough to snap a trunk.
+    static float Pull(Vector3 at, List<Gale.Twist> tws, out Vector3 axis, out bool snaps)
+    {
+        float best = 0f;
+        axis = Vector3.right;
+        snaps = false;
+        foreach (var tw in tws)
+        {
+            float dx = at.x - tw.At.x, dz = at.z - tw.At.z, d = Mathf.Sqrt(dx * dx + dz * dz);
+            float reach = Mathf.Max(2.2f, tw.Radius * 2.6f);
+            if (d > reach || d < 0.001f) continue;
+            float k = Mathf.Pow(1f - d / reach, 1.2f) * tw.Power;
+            if (k <= best) continue;
+            best = k;
+            // Round it and in toward it, the way its wind goes.
+            var w = (new Vector3(-dz, 0f, dx) / d * 0.85f + new Vector3(-dx, 0f, -dz) / d * 0.4f).normalized;
+            axis = new Vector3(w.z, 0f, -w.x);
+            snaps = d < Mathf.Max(1.3f, tw.Radius * 0.95f) && tw.Power > 0.5f;
+        }
+        return best;
+    }
+
+    public static void Twist(List<Gale.Twist> tws, float dt, float t)
+    {
+        // What fell stands again with the next turn: as far as anyone can tell a new one has grown.
+        int turn = global::Seasons.Season.Turn;
+        if (turn != _fallTurn)
+        {
+            _fallTurn = turn;
+            foreach (var tree in List) { tree.Down = 0f; tree.Bend = 0f; }
+            foreach (var f in Firs.Values) { if (f.Down > 0f || f.Bend > 0f) { f.Down = 0f; f.Bend = 0f; if (f.T != null && f.Moved) f.T.localRotation = f.Rest; } }
+        }
+        if (tws.Count == 0 && !_anyTwisted) return;
+        bool any = false;
+        int bent = 0;
+        foreach (var tree in List)
+        {
+            if (!tree.Active) continue;
+            if (tree.Down > 0f) { if (tree.Down < 1f) tree.Down = Mathf.Min(1f, tree.Down + dt / 0.9f); continue; }
+            var axis = Vector3.right; bool snaps = false;
+            float k = tws.Count > 0 ? Pull(tree.Base, tws, out axis, out snaps) : 0f;
+            if (k > 0f)
+            {
+                tree.BendAxis = axis;
+                if (snaps && Rnd < dt * 0.8f) { Snap(tree, axis); continue; }
+            }
+            float target = k * 40f * (0.85f + 0.15f * Mathf.Sin(t * 5f + tree.SwayPhase));
+            tree.Bend = Mathf.MoveTowards(tree.Bend, target, dt * (target > tree.Bend ? 70f : 25f));
+            if (tree.Bend > 0.01f) any = true;
+            if (tree.Bend > 5f) bent++;
+        }
+        foreach (var f in Firs.Values)
+        {
+            if (f.T == null) continue;
+            if (f.Down > 0f) { if (f.Down < 1f) f.Down = Mathf.Min(1f, f.Down + dt / 0.9f); continue; }
+            var axis = Vector3.right; bool snaps = false;
+            float k = tws.Count > 0 ? Pull(f.Base, tws, out axis, out snaps) : 0f;
+            if (k > 0f)
+            {
+                if (!f.Moved) { f.Rest = f.T.localRotation; f.Moved = true; }
+                f.BendAxis = axis;
+                if (snaps && Rnd < dt * 0.8f) { SnapFir(f, axis); continue; }
+            }
+            float target = k * 32f * (0.85f + 0.15f * Mathf.Sin(t * 5f + f.Base.x));
+            f.Bend = Mathf.MoveTowards(f.Bend, target, dt * (target > f.Bend ? 60f : 22f));
+            if (f.Bend > 0.01f) any = true;
+            if (f.Bend > 5f) bent++;
+        }
+        _anyTwisted = any;
+        BentNow = bent;
+    }
+
+    static void Snap(Tree tree, Vector3 axis)
+    {
+        tree.Down = 0.0001f;
+        tree.FallAxis = axis;
+        Broken++;
+        if (!Fall.Particles) return;
+        // The crown thrashes as it goes down: leaves (or snow) torn off it.
+        var fling = new Vector3(axis.z, 0f, -axis.x) * -1f;
+        for (int i = 0; i < 24; i++)
+        {
+            var pos = tree.RandomCrownPoint(out byte cell);
+            var vel = fling * (1.5f + Rnd * 2f) + Rand.InSphere() * 1.2f + Vector3.up * Rnd;
+            if (Shown == SeasonKind.Winter || tree.Winter) Fall.Flake(pos, vel, 0.035f);
+            else Fall.Leaf(pos, vel, cell);
+        }
+    }
+
+    static void SnapFir(Fir f, Vector3 axis)
+    {
+        f.Down = 0.0001f;
+        f.FallAxis = axis;
+        Broken++;
+        if (!Fall.Particles || Shown != SeasonKind.Winter) return;
+        for (int i = 0; i < 20; i++)
+        {
+            float h = Rnd;
+            var p = f.Base + new Vector3((Rnd - 0.5f) * 0.8f, 0.4f + h * 1.4f, (Rnd - 0.5f) * 0.8f);
+            Fall.Flake(p, Rand.InSphere() * 0.8f + Vector3.up * 0.3f, 0.04f);
+        }
     }
 
     // The mouse brushes through the trees: they shake, leaves, petals or snow come down, and leaves on the ground are
@@ -782,6 +913,22 @@ internal static class Trees
 
     // Test commands: a fir to look at, and the cursor knocking into every fir near a point.
     static int _firPick;
+    // Test: a generated oak in the middle of others (the one with most neighbours among a few picks).
+    public static bool SomeOak(out Vector3 at)
+    {
+        at = default;
+        int best = -1;
+        for (int k = 0; k < 40 && List.Count > 0; k++)
+        {
+            var tr = List[(k * 7919 + 13) % List.Count];
+            if (!tr.Active || tr.Style != Style.Oak) continue;
+            int n = 0;
+            foreach (var o in List) { var d = o.Base - tr.Base; d.y = 0f; if (d.sqrMagnitude < 4f) n++; }
+            if (n > best) { best = n; at = tr.Base; }
+        }
+        return best >= 0;
+    }
+
     public static bool SomeFir(out Vector3 at)
     {
         at = default;

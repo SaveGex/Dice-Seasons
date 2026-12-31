@@ -134,6 +134,13 @@ internal static class Mathf
     public static float Clamp(float v, float a, float b) => v < a ? a : v > b ? b : v;
     public static int Clamp(int v, int a, int b) => v < a ? a : v > b ? b : v;
     public static float Clamp01(float v) => v < 0f ? 0f : v > 1f ? 1f : v;
+    public static float MoveTowards(float from, float to, float step)
+    {
+        if (float.IsNaN(to)) return float.IsNaN(from) ? 0f : from;
+        if (float.IsNaN(from)) return to;
+        float d = to - from;
+        return MathF.Abs(d) <= step ? to : from + (d > 0f ? step : -step);
+    }
     public static float Lerp(float a, float b, float t) => a + (b - a) * Clamp01(t);
     public static float InverseLerp(float a, float b, float v) => a != b ? Clamp01((v - a) / (b - a)) : 0f;
     public static float SmoothStep(float from, float to, float t) { t = Clamp01(t); t = -2f * t * t * t + 3f * t * t; return to * t + from * (1f - t); }

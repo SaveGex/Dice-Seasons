@@ -32,6 +32,7 @@ internal static class Gale
     public static void Frame(float dt, float t)
     {
         Collect(t);
+        Plugin.Try("twisted trees", () => Trees.Twist(Twisters, dt, t));
         if (Twisters.Count == 0 || t < _next) return;
         _next = t + 0.1f;
         foreach (var tw in Twisters) Plugin.Try("twister", () => Work(tw));
